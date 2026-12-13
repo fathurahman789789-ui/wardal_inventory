@@ -1,12 +1,13 @@
 import { cookies } from 'next/headers'
 import { SignJWT, jwtVerify } from 'jose'
+import { NextResponse } from 'next/server'
 
 const COOKIE_NAME = 'wardal_session'
 
 function getSecretKey() {
   const secret = process.env.AUTH_SECRET || process.env.JWT_SECRET
   if (!secret) {
-    throw new Error('AUTH_SECRET wajib diisi di environment variable')
+    throw new Error('AUTH_SECRET atau JWT_SECRET wajib diisi di environment variable')
   }
   return new TextEncoder().encode(secret)
 }
@@ -36,29 +37,53 @@ export async function getSession() {
   const token = cookieStore.get(COOKIE_NAME)?.value
   if (!token) return null
 
-  return await verifyToken(token)
+  const payload = await verifyToken(token)
+  if (!payload) return null
+
+  return {
+    id: payload.id,
+    name: payload.name,
+    email: payload.email,
+    role: payload.role,
+  }
 }
 
-export async function requireAdmin() {
+export async function requireAuth() {
   const session = await getSession()
 
   if (!session) {
     return {
-      error: Response.json(
-        { success: false, message: 'Unauthorized' },
+      error: NextResponse.json(
+        {
+          success: false,
+          message: 'Unauthorized. Silakan login terlebih dahulu.',
+        },
         { status: 401 }
       ),
     }
   }
 
-  if (session.role !== 'ADMIN') {
+  return { session }
+}
+
+export async function requireAdmin() {
+  const auth = await requireAuth()
+
+  if (auth.error) {
+    return auth
+  }
+
+  if (auth.session.role !== 'ADMIN') {
     return {
-      error: Response.json(
-        { success: false, message: 'Forbidden: khusus ADMIN' },
+      error: NextResponse.json(
+        {
+          success: false,
+          message: 'Forbidden: khusus ADMIN',
+        },
         { status: 403 }
       ),
     }
   }
 
-  return { session }
+  return { session: auth.session }
 }
