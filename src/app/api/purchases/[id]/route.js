@@ -1,12 +1,13 @@
 
 import { NextResponse } from 'next/server'
 import pool from '@/lib/db'
-import { requireAuth } from '@/lib/auth'
+import { requireAuth, requireAdmin } from '@/lib/auth'
+import { isValidUUID, isValidDate } from '@/lib/validation'
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
-// GET: Detail pembelian
+// Detail pembelian
 export async function GET(request, { params }) {
   try {
     const auth = await requireAuth()
@@ -75,13 +76,14 @@ export async function GET(request, { params }) {
   }
 }
 
-// PATCH: Edit draft atau konfirmasi pembelian
+// Edit draft atau konfirmasi pembelian
 export async function PATCH(request, { params }) {
-  const client = await pool.connect()
+  let client
 
   try {
-    const auth = await requireAuth()
+    const auth = await requireAdmin()
     if (auth.error) return auth.error
+    client = await pool.connect()
 
     const { id } = await params
 
@@ -105,7 +107,7 @@ export async function PATCH(request, { params }) {
     )
 
     if (currentResult.rowCount === 0) {
-      await client.query('ROLLBACK')
+      if (client) await client.query('ROLLBACK').catch(() => {})
 
       return NextResponse.json(
         { success: false, message: 'Pembelian tidak ditemukan' },
@@ -116,7 +118,7 @@ export async function PATCH(request, { params }) {
     const current = currentResult.rows[0]
 
     if (current.status !== 'DRAFT') {
-      await client.query('ROLLBACK')
+      if (client) await client.query('ROLLBACK').catch(() => {})
 
       return NextResponse.json(
         {
@@ -142,7 +144,7 @@ export async function PATCH(request, { params }) {
     )
 
     if (unknownFields.length > 0) {
-      await client.query('ROLLBACK')
+      if (client) await client.query('ROLLBACK').catch(() => {})
 
       return NextResponse.json(
         {
@@ -154,6 +156,7 @@ export async function PATCH(request, { params }) {
     }
 
     const supplierId = body.supplier_id ?? current.supplier_id
+    if (!isValidUUID(supplierId)) { await client.query('ROLLBACK'); return NextResponse.json({ success: false, message: 'ID supplier tidak valid' }, { status: 400 }); }
     const purchaseDate = body.purchase_date ?? current.purchase_date
     const discount = Number(body.discount ?? current.discount)
     const tax = Number(body.tax ?? current.tax)
@@ -167,7 +170,7 @@ export async function PATCH(request, { params }) {
       discount < 0 ||
       tax < 0
     ) {
-      await client.query('ROLLBACK')
+      if (client) await client.query('ROLLBACK').catch(() => {})
 
       return NextResponse.json(
         { success: false, message: 'Diskon atau pajak tidak valid' },
@@ -177,9 +180,9 @@ export async function PATCH(request, { params }) {
 
     if (
       body.purchase_date &&
-      !/^\d{4}-\d{2}-\d{2}$/.test(body.purchase_date)
+      !isValidDate(body.purchase_date)
     ) {
-      await client.query('ROLLBACK')
+      if (client) await client.query('ROLLBACK').catch(() => {})
 
       return NextResponse.json(
         { success: false, message: 'Format tanggal harus YYYY-MM-DD' },
@@ -196,7 +199,7 @@ export async function PATCH(request, { params }) {
     )
 
     if (supplierResult.rowCount === 0) {
-      await client.query('ROLLBACK')
+      if (client) await client.query('ROLLBACK').catch(() => {})
 
       return NextResponse.json(
         { success: false, message: 'Supplier tidak ditemukan atau tidak aktif' },
@@ -207,7 +210,7 @@ export async function PATCH(request, { params }) {
     // Jika items dikirim, ganti seluruh detail item
     if (Object.hasOwn(body, 'items')) {
       if (!Array.isArray(body.items) || body.items.length === 0) {
-        await client.query('ROLLBACK')
+        if (client) await client.query('ROLLBACK').catch(() => {})
 
         return NextResponse.json(
           { success: false, message: 'Minimal satu produk harus diisi' },
@@ -216,7 +219,7 @@ export async function PATCH(request, { params }) {
       }
 
       if (body.items.length > 100) {
-        await client.query('ROLLBACK')
+        if (client) await client.query('ROLLBACK').catch(() => {})
 
         return NextResponse.json(
           { success: false, message: 'Maksimal 100 produk per pembelian' },
@@ -226,11 +229,16 @@ export async function PATCH(request, { params }) {
 
       const productIds = body.items.map(item => item.product_id)
 
+      if (productIds.some(productId => !isValidUUID(productId))) {
+        if (client) await client.query('ROLLBACK').catch(() => {})
+        return NextResponse.json({ success: false, message: 'ID produk tidak valid' }, { status: 400 })
+      }
+
       if (
         productIds.some(id => !id) ||
         new Set(productIds).size !== productIds.length
       ) {
-        await client.query('ROLLBACK')
+        if (client) await client.query('ROLLBACK').catch(() => {})
 
         return NextResponse.json(
           { success: false, message: 'Produk tidak valid atau duplikat' },
@@ -248,7 +256,7 @@ export async function PATCH(request, { params }) {
           !Number.isFinite(unitCost) ||
           unitCost < 0
         ) {
-          await client.query('ROLLBACK')
+          if (client) await client.query('ROLLBACK').catch(() => {})
 
           return NextResponse.json(
             { success: false, message: 'Jumlah atau harga beli tidak valid' },
@@ -267,7 +275,7 @@ export async function PATCH(request, { params }) {
       )
 
       if (productsResult.rowCount !== productIds.length) {
-        await client.query('ROLLBACK')
+        if (client) await client.query('ROLLBACK').catch(() => {})
 
         return NextResponse.json(
           { success: false, message: 'Ada produk yang tidak ditemukan atau tidak aktif' },
@@ -303,7 +311,7 @@ export async function PATCH(request, { params }) {
     const newStatus = body.status ?? current.status
 
     if (!['DRAFT', 'ORDERED', 'CANCELLED'].includes(newStatus)) {
-      await client.query('ROLLBACK')
+      if (client) await client.query('ROLLBACK').catch(() => {})
 
       return NextResponse.json(
         { success: false, message: 'Status pembelian tidak valid' },
@@ -348,7 +356,7 @@ export async function PATCH(request, { params }) {
       data: result.rows[0]
     })
   } catch (error) {
-    await client.query('ROLLBACK')
+    if (client) await client.query('ROLLBACK').catch(() => {})
     console.error('Error PATCH purchase:', error);
 
     if (error.code === '22P02') {
@@ -363,14 +371,14 @@ export async function PATCH(request, { params }) {
       { status: 500 }
     )
   } finally {
-    client.release()
+    client?.release()
   }
 }
 
-// DELETE: Membatalkan draft pembelian
+// Membatalkan draft pembelian
 export async function DELETE(request, { params }) {
   try {
-    const auth = await requireAuth()
+    const auth = await requireAdmin()
     if (auth.error) return auth.error
 
     const { id } = await params

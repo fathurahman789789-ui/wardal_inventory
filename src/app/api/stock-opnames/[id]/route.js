@@ -2,6 +2,7 @@
 import { NextResponse } from "next/server";
 import pool from "@/lib/db";
 import { requireAuth } from "@/lib/auth";
+import { isValidUUID } from '@/lib/validation'
 
 export async function GET(request, { params }) {
   const auth = await requireAuth();
@@ -10,7 +11,9 @@ export async function GET(request, { params }) {
   try {
     const { id } = await params;
 
-    const opnameResult = await pool.query(
+    
+    if (!isValidUUID(id)) return NextResponse.json({ success: false, message: 'ID tidak valid' }, { status: 400 });
+const opnameResult = await pool.query(
       `
       SELECT
         so.id,
@@ -88,7 +91,9 @@ export async function PATCH(request, { params }) {
   if (auth.error) return auth.error;
 
   const { id } = await params;
-  const client = await pool.connect();
+  
+    if (!isValidUUID(id)) return NextResponse.json({ success: false, message: 'ID tidak valid' }, { status: 400 });
+const client = await pool.connect();
 
   try {
     const body = await request.json();
@@ -298,7 +303,9 @@ export async function DELETE(request, { params }) {
   try {
     const { id } = await params;
 
-    const result = await pool.query(
+    
+    if (!isValidUUID(id)) return NextResponse.json({ success: false, message: 'ID tidak valid' }, { status: 400 });
+const result = await pool.query(
       `
       DELETE FROM stock_opnames
       WHERE id = $1

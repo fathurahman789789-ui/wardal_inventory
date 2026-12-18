@@ -13,6 +13,7 @@ export async function GET(request) {
   try {
     const { searchParams } = new URL(request.url)
     const search = searchParams.get('search')?.trim() || ''
+    if (search.length > 100) return Response.json({ success: false, message: 'Pencarian maksimal 100 karakter' }, { status: 400 })
 
     const values = []
     let whereClause = ''

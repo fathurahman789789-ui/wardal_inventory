@@ -1,4 +1,5 @@
 import pool from '@/lib/db'
+import { requireAuth, requireAdmin } from '@/lib/auth'
 
 export const runtime = 'nodejs'
 
@@ -7,9 +8,12 @@ const isValidUUID = (id) => {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id)
 }
 
-// PATCH: Memperbarui supplier
+// Memperbarui supplier
 export async function PATCH(request, { params }) {
   try {
+    const auth = await requireAdmin()
+    if (auth.error) return auth.error
+
     const { id } = await params
 
     if (!isValidUUID(id)) {
@@ -104,9 +108,12 @@ export async function PATCH(request, { params }) {
   }
 }
 
-// DELETE: Menonaktifkan supplier
+// Menonaktifkan supplier
 export async function DELETE(request, { params }) {
   try {
+    const auth = await requireAdmin()
+    if (auth.error) return auth.error
+    
     const { id } = await params
 
     if (!isValidUUID(id)) {

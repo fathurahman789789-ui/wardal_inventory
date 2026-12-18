@@ -1,23 +1,26 @@
 
 import { NextResponse } from "next/server";
 import pool from "@/lib/db";
-import { requireAuth } from "@/lib/auth";
+import { requireAdmin } from "@/lib/auth";
+import { parsePagination, validateDateRange } from '@/lib/validation'
 
 export async function GET(request) {
   try {
-    const auth = await requireAuth();
+    const auth = await requireAdmin();
     if (auth.error) return auth.error;
 
     const { searchParams } = new URL(request.url);
 
     const startDate = searchParams.get("start_date") || null;
     const endDate = searchParams.get("end_date") || null;
+    const dateError = validateDateRange(startDate, endDate);
+    if (dateError) return NextResponse.json({ success: false, message: dateError }, { status: 400 });
     const search = searchParams.get("search") || null;
     const status = searchParams.get("status") || null;
 
-    const page = Math.max(1, parseInt(searchParams.get("page")) || 1);
-    const limit = Math.min(100, Math.max(1, parseInt(searchParams.get("limit")) || 10));
-    const offset = (page - 1) * limit;
+    const pagination = parsePagination(searchParams);
+    if (pagination.error) return NextResponse.json({ success: false, message: pagination.error }, { status: 400 });
+    const { page, limit, offset } = pagination;
 
     const validStatuses = [
       "DRAFT",

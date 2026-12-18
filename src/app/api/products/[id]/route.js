@@ -1,4 +1,5 @@
 import pool from '@/lib/db'
+import { requireAuth, requireAdmin } from '@/lib/auth'
 
 export const runtime = 'nodejs'
 
@@ -6,9 +7,11 @@ const isValidUUID = (id) => {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id)
 }
 
-// PATCH: Memperbarui produk
 export async function PATCH(request, { params }) {
   try {
+    const auth = await requireAdmin();
+    if (auth.error) return auth.error;
+
     const { id } = await params
 
     if (!isValidUUID(id)) {
@@ -27,7 +30,9 @@ export async function PATCH(request, { params }) {
 
     const purchasePrice = body.purchase_price
     const sellingPrice = body.selling_price
-    const stockQuantity = body.stock_quantity
+    if (Object.hasOwn(body, 'stock_quantity')) {
+      return Response.json({ success: false, message: 'Stok tidak dapat diubah melalui produk. Gunakan penerimaan, pengeluaran, atau stock opname.' }, { status: 400 })
+    }
     const minimumStock = body.minimum_stock
 
     if (!sku || !name || !categoryId || !unit) {
@@ -58,9 +63,7 @@ export async function PATCH(request, { params }) {
           Number.isFinite(value) &&
           value >= 0
       ) ||
-      !Number.isInteger(stockQuantity) ||
       !Number.isInteger(minimumStock) ||
-      stockQuantity < 0 ||
       minimumStock < 0
     ) {
       return Response.json(
@@ -89,11 +92,10 @@ export async function PATCH(request, { params }) {
            category_id = $3,
            purchase_price = $4,
            selling_price = $5,
-           stock_quantity = $6,
-           minimum_stock = $7,
-           unit = $8,
+           minimum_stock = $6,
+           unit = $7,
            updated_at = CURRENT_TIMESTAMP
-       WHERE id = $9 AND is_active = TRUE
+       WHERE id = $8 AND is_active = TRUE
        RETURNING *`,
       [
         sku,
@@ -101,7 +103,6 @@ export async function PATCH(request, { params }) {
         categoryId,
         purchasePrice,
         sellingPrice,
-        stockQuantity,
         minimumStock,
         unit,
         id,
@@ -137,9 +138,11 @@ export async function PATCH(request, { params }) {
   }
 }
 
-// DELETE: Menonaktifkan produk
 export async function DELETE(request, { params }) {
   try {
+    const auth = await requireAdmin();
+    if (auth.error) return auth.error;
+
     const { id } = await params
 
     if (!isValidUUID(id)) {

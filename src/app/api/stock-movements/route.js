@@ -2,11 +2,13 @@
 import { NextResponse } from "next/server";
 import pool from "@/lib/db";
 import { requireAuth } from "@/lib/auth";
+import { parsePagination, isValidDate, isValidUUID, validateDateRange } from '@/lib/validation'
 
 const allowedTypes = [
   "PURCHASE_RECEIPT",
   "STOCK_ISSUE",
   "STOCK_ADJUSTMENT",
+  "SALE"
 ];
 
 export async function GET(request) {
@@ -16,19 +18,21 @@ export async function GET(request) {
   try {
     const { searchParams } = new URL(request.url);
 
-    const page = Math.max(1, Number(searchParams.get("page")) || 1);
-    const limit = Math.min(
-      100,
-      Math.max(1, Number(searchParams.get("limit")) || 10)
-    );
-    const offset = (page - 1) * limit;
+    const pagination = parsePagination(searchParams);
+    if (pagination.error) return NextResponse.json({ success: false, message: pagination.error }, { status: 400 });
+    const { page, limit, offset } = pagination;
 
     const productId = searchParams.get("product_id");
     const movementType = searchParams.get("movement_type");
     const referenceType = searchParams.get("reference_type");
     const startDate = searchParams.get("start_date");
     const endDate = searchParams.get("end_date");
+    const dateError = validateDateRange(startDate, endDate);
+    if (dateError) return NextResponse.json({ success: false, message: dateError }, { status: 400 });
     const search = searchParams.get("search");
+
+    if (productId && !isValidUUID(productId)) return NextResponse.json({ success: false, message: "ID produk tidak valid." }, { status: 400 });
+    if (search && search.length > 100) return NextResponse.json({ success: false, message: "Parameter search maksimal 100 karakter." }, { status: 400 });
 
     if (movementType && !allowedTypes.includes(movementType)) {
       return NextResponse.json(
@@ -40,11 +44,10 @@ export async function GET(request) {
       );
     }
 
-    const datePattern = /^\d{4}-\d{2}-\d{2}$/;
 
     if (
-      (startDate && !datePattern.test(startDate)) ||
-      (endDate && !datePattern.test(endDate))
+      (startDate && !isValidDate(startDate)) ||
+      (endDate && !isValidDate(endDate))
     ) {
       return NextResponse.json(
         {

@@ -1,25 +1,25 @@
-
 import { NextResponse } from "next/server";
 import { randomUUID } from "crypto";
 import pool from "@/lib/db";
 import { requireAuth } from "@/lib/auth";
+import { parsePagination, isValidDate, isValidUUID } from '@/lib/validation'
 
 export async function GET(request) {
-  const auth = await requireAuth();
-  if (auth.error) return auth.error;
 
   try {
+    const auth = await requireAuth();
+    if (auth.error) return auth.error;
+
     const { searchParams } = new URL(request.url);
 
-    const page = Math.max(1, Number(searchParams.get("page")) || 1);
-    const limit = Math.min(
-      100,
-      Math.max(1, Number(searchParams.get("limit")) || 10)
-    );
-    const offset = (page - 1) * limit;
+    const pagination = parsePagination(searchParams);
+    if (pagination.error) return NextResponse.json({ success: false, message: pagination.error }, { status: 400 });
+    const { page, limit, offset } = pagination;
 
     const purchaseId = searchParams.get("purchase_id");
+    if (purchaseId && !isValidUUID(purchaseId)) return NextResponse.json({ success: false, message: "ID pembelian tidak valid." }, { status: 400 });
     const search = searchParams.get("search");
+    if (search && search.length > 100) return NextResponse.json({ success: false, message: "Parameter search maksimal 100 karakter." }, { status: 400 });
 
     const conditions = [];
     const values = [];
@@ -113,7 +113,7 @@ export async function POST(request) {
       items,
     } = body;
 
-    if (!purchase_id || !Array.isArray(items) || items.length === 0) {
+    if (!isValidUUID(purchase_id) || !Array.isArray(items) || items.length === 0) {
       return NextResponse.json(
         {
           success: false,
@@ -132,7 +132,7 @@ export async function POST(request) {
 
     if (
       received_date &&
-      !/^\d{4}-\d{2}-\d{2}$/.test(received_date)
+      !isValidDate(received_date)
     ) {
       return NextResponse.json(
         { success: false, message: "Format tanggal harus YYYY-MM-DD." },
@@ -144,7 +144,7 @@ export async function POST(request) {
 
     for (const item of items) {
       if (
-        !item.purchase_item_id ||
+        !isValidUUID(item.purchase_item_id) ||
         !Number.isInteger(Number(item.quantity_received)) ||
         Number(item.quantity_received) <= 0
       ) {

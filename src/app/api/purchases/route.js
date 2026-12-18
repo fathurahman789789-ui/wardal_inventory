@@ -2,9 +2,10 @@
 import { NextResponse } from 'next/server'
 import { randomUUID } from 'crypto'
 import pool from '@/lib/db'
-import { requireAuth } from '@/lib/auth'
+import { requireAuth, requireAdmin } from '@/lib/auth'
+import { parsePagination, validateDateRange, isValidUUID } from '@/lib/validation'
 
-// GET: Menampilkan daftar pembelian
+// Menampilkan daftar pembelian
 export async function GET(request) {
   try {
     const auth = await requireAuth()
@@ -15,13 +16,11 @@ export async function GET(request) {
     const search = searchParams.get('search') || ''
     const status = searchParams.get('status')
     const supplierId = searchParams.get('supplier_id')
+    if (supplierId && !isValidUUID(supplierId)) return NextResponse.json({ success: false, message: 'ID supplier tidak valid' }, { status: 400 })
 
-    const page = Math.max(1, Number(searchParams.get('page')) || 1)
-    const limit = Math.min(
-      100,
-      Math.max(1, Number(searchParams.get('limit')) || 10)
-    )
-    const offset = (page - 1) * limit
+    const pagination = parsePagination(searchParams);
+    if (pagination.error) return NextResponse.json({ success: false, message: pagination.error }, { status: 400 });
+    const { page, limit, offset } = pagination;
 
     const conditions = []
     const values = []
@@ -104,13 +103,14 @@ export async function GET(request) {
   }
 }
 
-// POST: Membuat transaksi pembelian
+// Membuat transaksi pembelian
 export async function POST(request) {
-  const client = await pool.connect()
+  let client
 
   try {
-    const auth = await requireAuth()
+    const auth = await requireAdmin()
     if (auth.error) return auth.error
+    client = await pool.connect()
 
     const body = await request.json()
 
@@ -123,7 +123,7 @@ export async function POST(request) {
       items
     } = body
 
-    if (!supplier_id || !Array.isArray(items) || items.length === 0) {
+    if (!isValidUUID(supplier_id) || !Array.isArray(items) || items.length === 0) {
       return NextResponse.json(
         {
           success: false,
@@ -156,6 +156,10 @@ export async function POST(request) {
     }
 
     const productIds = items.map(item => item.product_id)
+
+    if (productIds.some(id => !isValidUUID(id))) {
+      return NextResponse.json({ success: false, message: 'ID produk tidak valid' }, { status: 400 })
+    }
 
     if (
       productIds.some(id => !id) ||
@@ -192,7 +196,7 @@ export async function POST(request) {
 
     if (
       purchase_date &&
-      !/^\d{4}-\d{2}-\d{2}$/.test(purchase_date)
+      !isValidDate(purchase_date)
     ) {
       return NextResponse.json(
         { success: false, message: 'Format tanggal harus YYYY-MM-DD' },
@@ -212,7 +216,7 @@ export async function POST(request) {
     )
 
     if (supplierResult.rowCount === 0) {
-      await client.query('ROLLBACK')
+      if (client) await client.query('ROLLBACK').catch(() => {})
 
       return NextResponse.json(
         { success: false, message: 'Supplier tidak ditemukan atau tidak aktif' },
@@ -230,7 +234,7 @@ export async function POST(request) {
     )
 
     if (productResult.rowCount !== productIds.length) {
-      await client.query('ROLLBACK')
+      if (client) await client.query('ROLLBACK').catch(() => {})
 
       return NextResponse.json(
         { success: false, message: 'Ada produk yang tidak ditemukan atau tidak aktif' },
@@ -319,7 +323,7 @@ export async function POST(request) {
       { status: 201 }
     )
   } catch (error) {
-    await client.query('ROLLBACK')
+    if (client) await client.query('ROLLBACK').catch(() => {})
     console.error('POST purchases error:', error)
 
     if (error.code === '23505') {
@@ -350,7 +354,7 @@ export async function POST(request) {
       { status: 500 }
     )
   } finally {
-    client.release()
+    client?.release()
   }
 }
 

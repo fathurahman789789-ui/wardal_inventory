@@ -1,4 +1,6 @@
 import pool from '@/lib/db'
+import { requireAuth, requireAdmin } from '@/lib/auth'
+import { parsePagination } from '@/lib/validation'
 
 export const runtime = 'nodejs'
 
@@ -9,16 +11,16 @@ const isValidUUID = (id) => {
 // GET: Mengambil daftar produk
 export async function GET(request) {
   try {
+    const auth = await requireAuth();
+    if (auth.error) return auth.error;
+
     const { searchParams } = new URL(request.url)
 
     const search = searchParams.get('search')?.trim() || ''
     const categoryId = searchParams.get('category_id')
-    const page = Math.max(1, Number(searchParams.get('page')) || 1)
-    const limit = Math.min(
-      100,
-      Math.max(1, Number(searchParams.get('limit')) || 10)
-    )
-    const offset = (page - 1) * limit
+    const pagination = parsePagination(searchParams);
+    if (pagination.error) return Response.json({ success: false, message: pagination.error }, { status: 400 });
+    const { page, limit, offset } = pagination;
 
     if (categoryId && !isValidUUID(categoryId)) {
       return Response.json(
@@ -102,7 +104,11 @@ export async function GET(request) {
 // POST: Menambahkan produk
 export async function POST(request) {
   try {
+    const auth = await requireAdmin();
+    if (auth.error) return auth.error;
+
     const body = await request.json()
+    if (Object.hasOwn(body, 'stock_quantity')) return Response.json({ success: false, message: 'Stok awal tidak diatur melalui CRUD produk. Gunakan stock opname atau transaksi stok.' }, { status: 400 })
 
     const sku = typeof body.sku === 'string' ? body.sku.trim() : ''
     const name = typeof body.name === 'string' ? body.name.trim() : ''
@@ -111,7 +117,6 @@ export async function POST(request) {
 
     const purchasePrice = body.purchase_price ?? 0
     const sellingPrice = body.selling_price
-    const stockQuantity = body.stock_quantity ?? 0
     const minimumStock = body.minimum_stock ?? 0
 
     if (!sku || !name || !categoryId || !unit) {
@@ -149,9 +154,7 @@ export async function POST(request) {
           Number.isFinite(value) &&
           value >= 0
       ) ||
-      !Number.isInteger(stockQuantity) ||
       !Number.isInteger(minimumStock) ||
-      stockQuantity < 0 ||
       minimumStock < 0
     ) {
       return Response.json(
@@ -181,7 +184,7 @@ export async function POST(request) {
         sku, name, category_id, purchase_price,
         selling_price, stock_quantity, minimum_stock, unit
       )
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+      VALUES ($1, $2, $3, $4, $5, 0, $6, $7)
       RETURNING *`,
       [
         sku,
@@ -189,7 +192,6 @@ export async function POST(request) {
         categoryId,
         purchasePrice,
         sellingPrice,
-        stockQuantity,
         minimumStock,
         unit,
       ]

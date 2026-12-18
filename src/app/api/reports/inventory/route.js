@@ -2,6 +2,7 @@
 import { NextResponse } from "next/server";
 import pool from "@/lib/db";
 import { requireAuth } from "@/lib/auth";
+import { parsePagination, validateDateRange, isValidUUID } from '@/lib/validation'
 
 export async function GET(request) {
   try {
@@ -14,9 +15,11 @@ export async function GET(request) {
     const categoryId = searchParams.get("category_id") || null;
     const stockStatus = searchParams.get("stock_status") || null;
 
-    const page = Math.max(1, parseInt(searchParams.get("page")) || 1);
-    const limit = Math.min(100, Math.max(1, parseInt(searchParams.get("limit")) || 10));
-    const offset = (page - 1) * limit;
+    const pagination = parsePagination(searchParams);
+    if (pagination.error) return NextResponse.json({ success: false, message: pagination.error }, { status: 400 });
+    const { page, limit, offset } = pagination;
+
+    if (categoryId && !isValidUUID(categoryId)) return NextResponse.json({ success: false, message: "ID kategori tidak valid" }, { status: 400 });
 
     if (stockStatus && !["LOW", "OUT", "NORMAL"].includes(stockStatus)) {
       return NextResponse.json(

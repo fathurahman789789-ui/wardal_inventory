@@ -1,18 +1,16 @@
-
 import { NextResponse } from "next/server";
 import pool from "@/lib/db";
 import { requireAuth } from "@/lib/auth";
 
 export async function GET() {
   try {
-    // 1. Periksa autentikasi
     const auth = await requireAuth();
 
     if (auth.error) {
       return auth.error;
     }
 
-    // 2. Ambil ringkasan persediaan
+    // Ambil ringkasan persediaan
     const inventoryResult = await pool.query(`
       SELECT
         COUNT(*)::int AS total_products,
@@ -37,20 +35,20 @@ export async function GET() {
       WHERE is_active = TRUE
     `);
 
-    // 3. Ambil jumlah kategori
+    // Ambil jumlah kategori
     const categoriesResult = await pool.query(`
       SELECT COUNT(*)::int AS total_categories
       FROM categories
     `);
 
-    // 4. Ambil jumlah supplier aktif
+    // Ambil jumlah supplier aktif
     const suppliersResult = await pool.query(`
       SELECT COUNT(*)::int AS total_suppliers
       FROM suppliers
       WHERE is_active = TRUE
     `);
 
-    // 5. Ambil aktivitas transaksi bulan berjalan
+    // Ambil aktivitas transaksi bulan berjalan
     const activityResult = await pool.query(`
       SELECT
         (
@@ -96,7 +94,7 @@ export async function GET() {
         ) AS monthly_stock_movements
     `);
 
-    // 6. Ambil lima perubahan stok terbaru
+    // Ambil lima perubahan stok terbaru
     const recentMovementsResult = await pool.query(`
       SELECT
         sm.id,
@@ -124,7 +122,7 @@ export async function GET() {
       LIMIT 5
     `);
 
-    // 7. Ambil lima produk dengan stok terendah
+    // Ambil lima produk dengan stok terendah
     const lowStockResult = await pool.query(`
       SELECT
         id,
@@ -142,7 +140,7 @@ export async function GET() {
       LIMIT 5
     `);
 
-    // 8. Gabungkan seluruh hasil
+    // Gabungkan seluruh hasil
     return NextResponse.json({
       message: "Dashboard data retrieved successfully",
 

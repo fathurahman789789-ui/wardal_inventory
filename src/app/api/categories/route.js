@@ -1,8 +1,12 @@
-
 import pool from '@/lib/db'
+import { requireAuth, requireAdmin } from '@/lib/auth'
 
 export async function GET() {
+
   try {
+    const auth = await requireAuth()
+    if (auth.error) return auth.error
+    
     const result = await pool.query(`
       SELECT id, name, description, is_active, created_at
       FROM categories
@@ -26,6 +30,9 @@ export async function GET() {
 
 export async function POST(request) {
   try {
+    const auth = await requireAdmin()
+    if (auth.error) return auth.error
+
     const body = await request.json()
 
     const name = body.name?.trim()

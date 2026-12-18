@@ -19,7 +19,7 @@ export async function POST(request) {
     }
 
     const result = await pool.query(
-      `SELECT id, name, email, password_hash, role, is_active
+      `SELECT id, name, email, password_hash, role, is_active, token_version
        FROM users
        WHERE LOWER(email) = $1
        LIMIT 1`,
@@ -53,8 +53,7 @@ export async function POST(request) {
 
     const token = await createToken({
       id: userData.id,
-      email: userData.email,
-      role: userData.role,
+      token_version: dbUser.token_version,
     })
 
     const response = NextResponse.json({

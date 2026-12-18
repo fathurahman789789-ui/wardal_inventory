@@ -2,6 +2,7 @@
 import { NextResponse } from "next/server";
 import pool from "@/lib/db";
 import { requireAuth } from "@/lib/auth";
+import { isValidUUID } from '@/lib/validation'
 
 export async function GET(request, { params }) {
   const auth = await requireAuth();
@@ -10,7 +11,9 @@ export async function GET(request, { params }) {
   try {
     const { id } = await params;
 
-    const result = await pool.query(
+    
+    if (!isValidUUID(id)) return NextResponse.json({ success: false, message: 'ID tidak valid' }, { status: 400 });
+const result = await pool.query(
       `
       SELECT
         sm.id,

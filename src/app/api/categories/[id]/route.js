@@ -1,5 +1,5 @@
-
 import pool from '@/lib/db'
+import { requireAuth, requireAdmin } from '@/lib/auth'
 
 export const runtime = 'nodejs'
 
@@ -10,6 +10,9 @@ const isValidUUID = (id) =>
 // UPDATE: Mengubah kategori
 export async function PATCH(request, { params }) {
   try {
+    const auth = await requireAdmin()
+    if (auth.error) return auth.error
+
     const { id } = await params
 
     if (!isValidUUID(id)) {
@@ -82,7 +85,11 @@ export async function PATCH(request, { params }) {
 
 // DELETE: Menonaktifkan kategori
 export async function DELETE(request, { params }) {
+
   try {
+    const auth = await requireAdmin()
+    if (auth.error) return auth.error
+    
     const { id } = await params
 
     if (!isValidUUID(id)) {
