@@ -24,7 +24,7 @@ const menuGroups = [
     title: "TRANSAKSI",
     items: [
       { label: "Pembelian", href: "/purchases", icon: "cart" },
-      { label: "Penerimaan Barang", href: "/goods-receipts", icon: "package" },
+      { label: "Penerimaan Barang", href: "/good-receipts", icon: "package" },
       { label: "Penjualan", href: "/sales", icon: "receipt" },
       { label: "Barang Keluar", href: "/stock-issues", icon: "arrow-up" },
       { label: "Stock Opname", href: "/stock-opnames", icon: "clipboard" },
