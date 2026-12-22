@@ -1,13 +1,14 @@
-
 import pool from "@/lib/db";
 import bcrypt from "bcryptjs";
 import { requireAdmin } from "@/lib/auth";
+import { writeAuditLog } from "@/lib/audit-logs";
 
 export const runtime = "nodejs";
 
 const jsonError = (message, status = 400) =>
   Response.json({ success: false, message }, { status });
 
+// GET /api/users
 export async function GET(request) {
   const auth = await requireAdmin();
   if (auth.error) return auth.error;
@@ -82,14 +83,17 @@ export async function GET(request) {
     });
   } catch (error) {
     console.error("GET /api/users:", error);
-
     return jsonError("Gagal mengambil data pengguna.", 500);
   }
 }
 
+// POST /api/users
 export async function POST(request) {
   const auth = await requireAdmin();
   if (auth.error) return auth.error;
+
+  const client = await pool.connect();
+  let transactionStarted = false;
 
   try {
     const body = await request.json();
@@ -129,7 +133,10 @@ export async function POST(request) {
 
     const passwordHash = await bcrypt.hash(password, 12);
 
-    const result = await pool.query(
+    await client.query("BEGIN");
+    transactionStarted = true;
+
+    const result = await client.query(
       `INSERT INTO users (
         name,
         email,
@@ -148,21 +155,46 @@ export async function POST(request) {
       [name, email, passwordHash, role]
     );
 
+    const newUser = result.rows[0];
+
+    // Password dan password_hash tidak dicatat.
+    await writeAuditLog(client, {
+      userId: auth.session.id,
+      action: "CREATE",
+      tableName: "users",
+      recordId: newUser.id,
+      oldData: null,
+      newData: newUser,
+      request,
+    });
+
+    await client.query("COMMIT");
+    transactionStarted = false;
+
     return Response.json(
       {
         success: true,
         message: "Pengguna berhasil ditambahkan.",
-        data: result.rows[0],
+        data: newUser,
       },
       { status: 201 }
     );
   } catch (error) {
+    if (transactionStarted) {
+      try {
+        await client.query("ROLLBACK");
+      } catch (rollbackError) {
+        console.error("POST users rollback:", rollbackError);
+      }
+    }
+
     if (error.code === "23505") {
       return jsonError("Email sudah digunakan.", 409);
     }
 
     console.error("POST /api/users:", error);
-
     return jsonError("Gagal menambahkan pengguna.", 500);
+  } finally {
+    client.release();
   }
 }

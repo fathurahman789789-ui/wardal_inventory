@@ -7,6 +7,38 @@ import {
   isValidDate,
   validateDateRange,
 } from "@/lib/validation";
+import { writeAuditLog } from "@/lib/audit-logs";
+
+// Mengambil snapshot penjualan beserta itemnya untuk audit log.
+async function getSaleSnapshot(db, saleId) {
+  const saleResult = await db.query(
+    `SELECT
+       id, sale_number, sale_date, customer_name, customer_phone,
+       subtotal, discount, tax, total, status, notes,
+       created_by, completed_by, completed_at, created_at, updated_at
+     FROM sales
+     WHERE id = $1`,
+    [saleId]
+  );
+
+  if (saleResult.rowCount === 0) return null;
+
+  const itemsResult = await db.query(
+    `SELECT
+       si.id, si.product_id, p.sku, p.name AS product_name,
+       si.quantity, si.unit_price, si.unit_cost, si.subtotal
+     FROM sale_items si
+     JOIN products p ON p.id = si.product_id
+     WHERE si.sale_id = $1
+     ORDER BY si.created_at ASC`,
+    [saleId]
+  );
+
+  return {
+    ...saleResult.rows[0],
+    items: itemsResult.rows,
+  };
+}
 
 // GET: Daftar penjualan
 export async function GET(request) {
@@ -15,8 +47,8 @@ export async function GET(request) {
     if (auth.error) return auth.error;
 
     const { searchParams } = new URL(request.url);
-
     const pagination = parsePagination(searchParams);
+
     if (pagination.error) {
       return NextResponse.json(
         { success: false, message: pagination.error },
@@ -25,7 +57,6 @@ export async function GET(request) {
     }
 
     const { page, limit, offset } = pagination;
-
     const search = searchParams.get("search")?.trim() || "";
     const status = searchParams.get("status");
     const startDate = searchParams.get("start_date");
@@ -40,7 +71,6 @@ export async function GET(request) {
     }
 
     const allowedStatuses = ["DRAFT", "COMPLETED", "CANCELLED"];
-
     if (status && !allowedStatuses.includes(status)) {
       return NextResponse.json(
         { success: false, message: "Status penjualan tidak valid." },
@@ -127,7 +157,6 @@ export async function GET(request) {
     });
   } catch (error) {
     console.error("GET sales error:", error);
-
     return NextResponse.json(
       { success: false, message: "Gagal mengambil data penjualan." },
       { status: 500 }
@@ -144,7 +173,6 @@ export async function POST(request) {
 
   try {
     const body = await request.json();
-
     const {
       sale_date,
       customer_name = null,
@@ -189,7 +217,10 @@ export async function POST(request) {
       tax < 0
     ) {
       return NextResponse.json(
-        { success: false, message: "Diskon dan pajak harus berupa angka tidak negatif." },
+        {
+          success: false,
+          message: "Diskon dan pajak harus berupa angka tidak negatif.",
+        },
         { status: 400 }
       );
     }
@@ -226,7 +257,10 @@ export async function POST(request) {
 
       if (seenProducts.has(item.product_id)) {
         return NextResponse.json(
-          { success: false, message: "Produk yang sama tidak boleh dimasukkan dua kali." },
+          {
+            success: false,
+            message: "Produk yang sama tidak boleh dimasukkan dua kali.",
+          },
           { status: 400 }
         );
       }
@@ -266,14 +300,10 @@ export async function POST(request) {
         );
       }
 
-      products.push({
-        ...product,
-        quantity: item.quantity,
-      });
+      products.push({ ...product, quantity: item.quantity });
     }
 
     let subtotal = 0;
-
     for (const product of products) {
       subtotal += Number(product.selling_price) * product.quantity;
     }
@@ -289,24 +319,12 @@ export async function POST(request) {
 
     const saleResult = await client.query(
       `INSERT INTO sales (
-        sale_number,
-        sale_date,
-        customer_name,
-        customer_phone,
-        subtotal,
-        discount,
-        tax,
-        total,
-        status,
-        notes,
-        created_by
+        sale_number, sale_date, customer_name, customer_phone,
+        subtotal, discount, tax, total, status, notes, created_by
       )
       VALUES (
-        $1,
-        COALESCE($2::date, CURRENT_DATE),
-        $3, $4, $5, $6, $7, $8,
-        'DRAFT',
-        $9, $10
+        $1, COALESCE($2::date, CURRENT_DATE), $3, $4,
+        $5, $6, $7, $8, 'DRAFT', $9, $10
       )
       RETURNING *`,
       [
@@ -332,12 +350,7 @@ export async function POST(request) {
 
       const itemResult = await client.query(
         `INSERT INTO sale_items (
-          sale_id,
-          product_id,
-          quantity,
-          unit_price,
-          unit_cost,
-          subtotal
+          sale_id, product_id, quantity, unit_price, unit_cost, subtotal
         )
         VALUES ($1, $2, $3, $4, $5, $6)
         RETURNING *`,
@@ -358,22 +371,30 @@ export async function POST(request) {
       });
     }
 
+    await writeAuditLog(client, {
+      userId: auth.session.id,
+      action: "CREATE",
+      tableName: "sales",
+      recordId: sale.id,
+      newData: {
+        ...sale,
+        items: createdItems,
+      },
+      request,
+    });
+
     await client.query("COMMIT");
 
     return NextResponse.json(
       {
         success: true,
         message: "Draft penjualan berhasil dibuat.",
-        data: {
-          ...sale,
-          items: createdItems,
-        },
+        data: { ...sale, items: createdItems },
       },
       { status: 201 }
     );
   } catch (error) {
     if (client) await client.query("ROLLBACK").catch(() => {});
-
     console.error("POST sales error:", error);
 
     return NextResponse.json(

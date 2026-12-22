@@ -1,6 +1,7 @@
 import pool from '@/lib/db'
 import { requireAuth, requireAdmin } from '@/lib/auth'
 import { parsePagination } from '@/lib/validation'
+import { writeAuditLog } from '@/lib/audit-logs'
 
 export const runtime = 'nodejs'
 
@@ -11,16 +12,23 @@ const isValidUUID = (id) => {
 // GET: Mengambil daftar produk
 export async function GET(request) {
   try {
-    const auth = await requireAuth();
-    if (auth.error) return auth.error;
+    const auth = await requireAuth()
+    if (auth.error) return auth.error
 
     const { searchParams } = new URL(request.url)
 
     const search = searchParams.get('search')?.trim() || ''
     const categoryId = searchParams.get('category_id')
-    const pagination = parsePagination(searchParams);
-    if (pagination.error) return Response.json({ success: false, message: pagination.error }, { status: 400 });
-    const { page, limit, offset } = pagination;
+    const pagination = parsePagination(searchParams)
+
+    if (pagination.error) {
+      return Response.json(
+        { success: false, message: pagination.error },
+        { status: 400 }
+      )
+    }
+
+    const { page, limit, offset } = pagination
 
     if (categoryId && !isValidUUID(categoryId)) {
       return Response.json(
@@ -54,7 +62,6 @@ export async function GET(request) {
     )
 
     const total = countResult.rows[0].total
-
     const dataValues = [...values, limit, offset]
 
     const result = await pool.query(
@@ -103,12 +110,24 @@ export async function GET(request) {
 
 // POST: Menambahkan produk
 export async function POST(request) {
-  try {
-    const auth = await requireAdmin();
-    if (auth.error) return auth.error;
+  const auth = await requireAdmin()
+  if (auth.error) return auth.error
 
+  const client = await pool.connect()
+  let transactionStarted = false
+
+  try {
     const body = await request.json()
-    if (Object.hasOwn(body, 'stock_quantity')) return Response.json({ success: false, message: 'Stok awal tidak diatur melalui CRUD produk. Gunakan stock opname atau transaksi stok.' }, { status: 400 })
+
+    if (Object.hasOwn(body, 'stock_quantity')) {
+      return Response.json(
+        {
+          success: false,
+          message: 'Stok awal tidak diatur melalui CRUD produk. Gunakan stock opname atau transaksi stok.',
+        },
+        { status: 400 }
+      )
+    }
 
     const sku = typeof body.sku === 'string' ? body.sku.trim() : ''
     const name = typeof body.name === 'string' ? body.name.trim() : ''
@@ -166,20 +185,31 @@ export async function POST(request) {
       )
     }
 
-    const categoryResult = await pool.query(
-      `SELECT id FROM categories
-       WHERE id = $1 AND is_active = TRUE`,
+    await client.query('BEGIN')
+    transactionStarted = true
+
+    const categoryResult = await client.query(
+      `SELECT id
+       FROM categories
+       WHERE id = $1 AND is_active = TRUE
+       FOR SHARE`,
       [categoryId]
     )
 
     if (categoryResult.rowCount === 0) {
+      await client.query('ROLLBACK')
+      transactionStarted = false
+
       return Response.json(
-        { success: false, message: 'Kategori tidak ditemukan atau tidak aktif' },
+        {
+          success: false,
+          message: 'Kategori tidak ditemukan atau tidak aktif',
+        },
         { status: 400 }
       )
     }
 
-    const result = await pool.query(
+    const result = await client.query(
       `INSERT INTO products (
         sku, name, category_id, purchase_price,
         selling_price, stock_quantity, minimum_stock, unit
@@ -197,15 +227,38 @@ export async function POST(request) {
       ]
     )
 
+    const newProduct = result.rows[0]
+
+    await writeAuditLog(client, {
+      userId: auth.session.id,
+      action: 'CREATE',
+      tableName: 'products',
+      recordId: newProduct.id,
+      oldData: null,
+      newData: newProduct,
+      request,
+    })
+
+    await client.query('COMMIT')
+    transactionStarted = false
+
     return Response.json(
       {
         success: true,
         message: 'Produk berhasil ditambahkan',
-        data: result.rows[0],
+        data: newProduct,
       },
       { status: 201 }
     )
   } catch (error) {
+    if (transactionStarted) {
+      try {
+        await client.query('ROLLBACK')
+      } catch (rollbackError) {
+        console.error('POST products rollback:', rollbackError)
+      }
+    }
+
     if (error.code === '23505') {
       return Response.json(
         { success: false, message: 'SKU produk sudah digunakan' },
@@ -219,5 +272,7 @@ export async function POST(request) {
       { success: false, message: 'Gagal menambahkan produk' },
       { status: 500 }
     )
+  } finally {
+    client.release()
   }
 }

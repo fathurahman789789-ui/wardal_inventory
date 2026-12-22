@@ -2,7 +2,39 @@ import { NextResponse } from "next/server";
 import pool from "@/lib/db";
 import { requireAuth } from "@/lib/auth";
 import { isValidUUID } from "@/lib/validation";
+import { writeAuditLog } from "@/lib/audit-logs";
 
+async function getSaleSnapshot(db, saleId) {
+  const saleResult = await db.query(
+    `SELECT
+       id, sale_number, sale_date, customer_name, customer_phone,
+       subtotal, discount, tax, total, status, notes,
+       created_by, completed_by, completed_at, created_at, updated_at
+     FROM sales
+     WHERE id = $1`,
+    [saleId]
+  );
+
+  if (saleResult.rowCount === 0) return null;
+
+  const itemsResult = await db.query(
+    `SELECT
+       si.id, si.product_id, p.sku, p.name AS product_name,
+       si.quantity, si.unit_price, si.unit_cost, si.subtotal
+     FROM sale_items si
+     JOIN products p ON p.id = si.product_id
+     WHERE si.sale_id = $1
+     ORDER BY si.created_at ASC`,
+    [saleId]
+  );
+
+  return {
+    ...saleResult.rows[0],
+    items: itemsResult.rows,
+  };
+}
+
+// GET: Detail penjualan
 export async function GET(request, { params }) {
   const auth = await requireAuth();
   if (auth.error) return auth.error;
@@ -63,7 +95,6 @@ export async function GET(request, { params }) {
     });
   } catch (error) {
     console.error("GET sale detail error:", error);
-
     return NextResponse.json(
       { success: false, message: "Gagal mengambil detail penjualan." },
       { status: 500 }
@@ -127,6 +158,9 @@ export async function PATCH(request, { params }) {
       );
     }
 
+    const oldData = await getSaleSnapshot(client, id);
+    const stockChanges = [];
+
     if (status === "COMPLETED") {
       const itemsResult = await client.query(
         `SELECT
@@ -150,7 +184,6 @@ export async function PATCH(request, { params }) {
         );
       }
 
-      // Kunci produk dalam urutan ID yang konsisten.
       const sortedItems = [...itemsResult.rows].sort((a, b) =>
         a.product_id.localeCompare(b.product_id)
       );
@@ -175,7 +208,7 @@ export async function PATCH(request, { params }) {
         lockedProducts.set(item.product_id, result.rows[0]);
       }
 
-      // Periksa seluruh stok sebelum mengurangi stok.
+      // Periksa semua stok sebelum ada stok yang dikurangi.
       for (const item of itemsResult.rows) {
         const product = lockedProducts.get(item.product_id);
 
@@ -196,7 +229,7 @@ export async function PATCH(request, { params }) {
         }
       }
 
-      // Kurangi stok dan catat pergerakan stok.
+      // Kurangi stok dan simpan riwayat pergerakannya.
       for (const item of itemsResult.rows) {
         const product = lockedProducts.get(item.product_id);
         const quantity = Number(item.quantity);
@@ -213,15 +246,9 @@ export async function PATCH(request, { params }) {
 
         await client.query(
           `INSERT INTO stock_movements (
-            product_id,
-            movement_type,
-            quantity_change,
-            stock_before,
-            stock_after,
-            reference_type,
-            reference_id,
-            notes,
-            created_by
+            product_id, movement_type, quantity_change,
+            stock_before, stock_after, reference_type,
+            reference_id, notes, created_by
           )
           VALUES (
             $1, 'SALE', $2, $3, $4,
@@ -237,21 +264,49 @@ export async function PATCH(request, { params }) {
             auth.session.id,
           ]
         );
+
+        stockChanges.push({
+          product_id: product.id,
+          product_name: product.name,
+          sku: product.sku,
+          quantity_change: -quantity,
+          stock_before: stockBefore,
+          stock_after: stockAfter,
+        });
       }
     }
 
     const updateResult = await client.query(
-  `UPDATE sales
-   SET status = $1::varchar,
-       completed_by = CASE
-         WHEN $1::varchar = 'COMPLETED' THEN $2::uuid
-         ELSE completed_by
-       END,
-       updated_at = NOW()
-   WHERE id = $3::uuid
-   RETURNING *`,
-  [status, auth.session.id, id]
-);
+      `UPDATE sales
+       SET status = $1::varchar,
+           completed_by = CASE
+             WHEN $1::varchar = 'COMPLETED' THEN $2::uuid
+             ELSE completed_by
+           END,
+           completed_at = CASE
+             WHEN $1::varchar = 'COMPLETED' THEN CURRENT_TIMESTAMP
+             ELSE completed_at
+           END,
+           updated_at = NOW()
+       WHERE id = $3::uuid
+       RETURNING *`,
+      [status, auth.session.id, id]
+    );
+
+    const newData = await getSaleSnapshot(client, id);
+
+    await writeAuditLog(client, {
+      userId: auth.session.id,
+      action: status === "COMPLETED" ? "COMPLETE" : "CANCEL",
+      tableName: "sales",
+      recordId: id,
+      oldData,
+      newData: {
+        ...newData,
+        stock_changes: stockChanges,
+      },
+      request,
+    });
 
     await client.query("COMMIT");
 
@@ -265,7 +320,6 @@ export async function PATCH(request, { params }) {
     });
   } catch (error) {
     if (client) await client.query("ROLLBACK").catch(() => {});
-
     console.error("PATCH sales error:", error);
 
     return NextResponse.json(
@@ -287,6 +341,8 @@ export async function DELETE(request, { params }) {
   const auth = await requireAuth();
   if (auth.error) return auth.error;
 
+  let client;
+
   try {
     const { id } = await params;
 
@@ -297,34 +353,71 @@ export async function DELETE(request, { params }) {
       );
     }
 
-    const result = await pool.query(
+    client = await pool.connect();
+    await client.query("BEGIN");
+
+    const saleResult = await client.query(
+      `SELECT id, sale_number, status
+       FROM sales
+       WHERE id = $1
+       FOR UPDATE`,
+      [id]
+    );
+
+    if (saleResult.rowCount === 0 || saleResult.rows[0].status !== "DRAFT") {
+      throw Object.assign(
+        new Error(
+          "Penjualan tidak ditemukan atau bukan berstatus DRAFT."
+        ),
+        { statusCode: 404 }
+      );
+    }
+
+    const oldData = await getSaleSnapshot(client, id);
+
+    const deleteResult = await client.query(
       `DELETE FROM sales
        WHERE id = $1 AND status = 'DRAFT'
        RETURNING id, sale_number`,
       [id]
     );
 
-    if (result.rowCount === 0) {
-      return NextResponse.json(
-        {
-          success: false,
-          message: "Penjualan tidak ditemukan atau bukan berstatus DRAFT.",
-        },
-        { status: 404 }
-      );
+    if (deleteResult.rowCount === 0) {
+      throw Object.assign(new Error("Draft penjualan gagal dihapus."), {
+        statusCode: 409,
+      });
     }
+
+    await writeAuditLog(client, {
+      userId: auth.session.id,
+      action: "DELETE",
+      tableName: "sales",
+      recordId: id,
+      oldData,
+      request,
+    });
+
+    await client.query("COMMIT");
 
     return NextResponse.json({
       success: true,
       message: "Draft penjualan berhasil dihapus.",
-      data: result.rows[0],
+      data: deleteResult.rows[0],
     });
   } catch (error) {
+    if (client) await client.query("ROLLBACK").catch(() => {});
     console.error("DELETE sales error:", error);
 
     return NextResponse.json(
-      { success: false, message: "Gagal menghapus draft penjualan." },
-      { status: 500 }
+      {
+        success: false,
+        message: error.statusCode
+          ? error.message
+          : "Gagal menghapus draft penjualan.",
+      },
+      { status: error.statusCode || 500 }
     );
+  } finally {
+    client?.release();
   }
 }

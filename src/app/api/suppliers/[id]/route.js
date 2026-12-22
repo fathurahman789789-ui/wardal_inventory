@@ -1,5 +1,6 @@
 import pool from '@/lib/db'
-import { requireAuth, requireAdmin } from '@/lib/auth'
+import { requireAdmin } from '@/lib/auth'
+import { writeAuditLog } from '@/lib/audit-logs'
 
 export const runtime = 'nodejs'
 
@@ -8,12 +9,15 @@ const isValidUUID = (id) => {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id)
 }
 
-// Memperbarui supplier
+// PATCH /api/suppliers/[id]
 export async function PATCH(request, { params }) {
-  try {
-    const auth = await requireAdmin()
-    if (auth.error) return auth.error
+  const auth = await requireAdmin()
+  if (auth.error) return auth.error
 
+  const client = await pool.connect()
+  let transactionStarted = false
+
+  try {
     const { id } = await params
 
     if (!isValidUUID(id)) {
@@ -72,7 +76,32 @@ export async function PATCH(request, { params }) {
       )
     }
 
-    const result = await pool.query(
+    await client.query('BEGIN')
+    transactionStarted = true
+
+    // Ambil data supplier sebelum perubahan
+    const oldResult = await client.query(
+      `SELECT *
+       FROM suppliers
+       WHERE id = $1 AND is_active = TRUE
+       FOR UPDATE`,
+      [id]
+    )
+
+    if (oldResult.rowCount === 0) {
+      await client.query('ROLLBACK')
+      transactionStarted = false
+
+      return Response.json(
+        { success: false, message: 'Supplier tidak ditemukan' },
+        { status: 404 }
+      )
+    }
+
+    const oldSupplier = oldResult.rows[0]
+
+    // Perbarui data supplier
+    const result = await client.query(
       `UPDATE suppliers
        SET name = $1,
            phone = $2,
@@ -83,19 +112,36 @@ export async function PATCH(request, { params }) {
       [name, phone, email, address, id]
     )
 
-    if (result.rowCount === 0) {
-      return Response.json(
-        { success: false, message: 'Supplier tidak ditemukan' },
-        { status: 404 }
-      )
-    }
+    const newSupplier = result.rows[0]
+
+    // Catat perubahan
+    await writeAuditLog(client, {
+      userId: auth.session.id,
+      action: 'UPDATE',
+      tableName: 'suppliers',
+      recordId: id,
+      oldData: oldSupplier,
+      newData: newSupplier,
+      request,
+    })
+
+    await client.query('COMMIT')
+    transactionStarted = false
 
     return Response.json({
       success: true,
       message: 'Supplier berhasil diperbarui',
-      data: result.rows[0],
+      data: newSupplier,
     })
   } catch (error) {
+    if (transactionStarted) {
+      try {
+        await client.query('ROLLBACK')
+      } catch (rollbackError) {
+        console.error('PATCH suppliers rollback:', rollbackError)
+      }
+    }
+
     console.error('PATCH suppliers:', error)
 
     return Response.json(
@@ -105,15 +151,21 @@ export async function PATCH(request, { params }) {
       },
       { status: 500 }
     )
+  } finally {
+    client.release()
   }
 }
 
-// Menonaktifkan supplier
+// DELETE /api/suppliers/[id]
+// Menggunakan soft delete
 export async function DELETE(request, { params }) {
+  const auth = await requireAdmin()
+  if (auth.error) return auth.error
+
+  const client = await pool.connect()
+  let transactionStarted = false
+
   try {
-    const auth = await requireAdmin()
-    if (auth.error) return auth.error
-    
     const { id } = await params
 
     if (!isValidUUID(id)) {
@@ -123,26 +175,68 @@ export async function DELETE(request, { params }) {
       )
     }
 
-    const result = await pool.query(
-      `UPDATE suppliers
-       SET is_active = FALSE
+    await client.query('BEGIN')
+    transactionStarted = true
+
+    // Ambil data supplier sebelum dinonaktifkan
+    const oldResult = await client.query(
+      `SELECT *
+       FROM suppliers
        WHERE id = $1 AND is_active = TRUE
-       RETURNING id`,
+       FOR UPDATE`,
       [id]
     )
 
-    if (result.rowCount === 0) {
+    if (oldResult.rowCount === 0) {
+      await client.query('ROLLBACK')
+      transactionStarted = false
+
       return Response.json(
         { success: false, message: 'Supplier tidak ditemukan' },
         { status: 404 }
       )
     }
 
+    const oldSupplier = oldResult.rows[0]
+
+    // Nonaktifkan supplier
+    const result = await client.query(
+      `UPDATE suppliers
+       SET is_active = FALSE
+       WHERE id = $1 AND is_active = TRUE
+       RETURNING *`,
+      [id]
+    )
+
+    const newSupplier = result.rows[0]
+
+    // Catat aktivitas
+    await writeAuditLog(client, {
+      userId: auth.session.id,
+      action: 'DEACTIVATE',
+      tableName: 'suppliers',
+      recordId: id,
+      oldData: oldSupplier,
+      newData: newSupplier,
+      request,
+    })
+
+    await client.query('COMMIT')
+    transactionStarted = false
+
     return Response.json({
       success: true,
       message: 'Supplier berhasil dinonaktifkan',
     })
   } catch (error) {
+    if (transactionStarted) {
+      try {
+        await client.query('ROLLBACK')
+      } catch (rollbackError) {
+        console.error('DELETE suppliers rollback:', rollbackError)
+      }
+    }
+
     console.error('DELETE suppliers:', error)
 
     return Response.json(
@@ -152,5 +246,7 @@ export async function DELETE(request, { params }) {
       },
       { status: 500 }
     )
+  } finally {
+    client.release()
   }
 }

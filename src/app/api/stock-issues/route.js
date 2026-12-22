@@ -1,29 +1,90 @@
-
 import { NextResponse } from "next/server";
 import { randomUUID } from "crypto";
 import pool from "@/lib/db";
 import { requireAuth } from "@/lib/auth";
-import { parsePagination, isValidDate, isValidUUID, validateDateRange } from '@/lib/validation'
+import {
+  parsePagination,
+  isValidDate,
+  isValidUUID,
+  validateDateRange,
+} from "@/lib/validation";
+import { writeAuditLog } from "@/lib/audit-logs";
 
+// Mengambil data pengeluaran beserta item untuk audit log.
+async function getStockIssueSnapshot(db, issueId) {
+  const issueResult = await db.query(
+    `SELECT
+       id, issue_number, issue_date, purpose, notes,
+       issued_by, created_at
+     FROM stock_issues
+     WHERE id = $1`,
+    [issueId]
+  );
+
+  if (issueResult.rowCount === 0) return null;
+
+  const itemsResult = await db.query(
+    `SELECT
+       sii.id,
+       sii.product_id,
+       p.sku,
+       p.name AS product_name,
+       sii.quantity,
+       sii.stock_before,
+       sii.stock_after
+     FROM stock_issue_items sii
+     JOIN products p ON p.id = sii.product_id
+     WHERE sii.issue_id = $1
+     ORDER BY p.name ASC`,
+    [issueId]
+  );
+
+  return {
+    ...issueResult.rows[0],
+    items: itemsResult.rows,
+  };
+}
+
+// GET: Daftar pengeluaran barang
 export async function GET(request) {
-
   try {
     const auth = await requireAuth();
     if (auth.error) return auth.error;
-    
+
     const { searchParams } = new URL(request.url);
 
     const pagination = parsePagination(searchParams);
-    if (pagination.error) return NextResponse.json({ success: false, message: pagination.error }, { status: 400 });
+    if (pagination.error) {
+      return NextResponse.json(
+        { success: false, message: pagination.error },
+        { status: 400 }
+      );
+    }
+
     const { page, limit, offset } = pagination;
 
     const startDate = searchParams.get("start_date");
     const endDate = searchParams.get("end_date");
     const dateError = validateDateRange(startDate, endDate);
-    if (dateError) return NextResponse.json({ success: false, message: dateError }, { status: 400 });
-    const search = searchParams.get("search");
-    if (search && search.length > 100) return NextResponse.json({ success: false, message: "Parameter search maksimal 100 karakter." }, { status: 400 });
 
+    if (dateError) {
+      return NextResponse.json(
+        { success: false, message: dateError },
+        { status: 400 }
+      );
+    }
+
+    const search = searchParams.get("search");
+
+    if (search && search.length > 100) {
+      return NextResponse.json(
+        {
+          success: false,
+          message: "Parameter search maksimal 100 karakter.",
+        },
+        { status: 400 }
+      );
+    }
 
     if (
       (startDate && !isValidDate(startDate)) ||
@@ -69,17 +130,14 @@ export async function GET(request) {
       : "";
 
     const countResult = await pool.query(
-      `
-      SELECT COUNT(*)::int AS total
-      FROM stock_issues si
-      ${whereClause}
-      `,
+      `SELECT COUNT(*)::int AS total
+       FROM stock_issues si
+       ${whereClause}`,
       values
     );
 
     const dataResult = await pool.query(
-      `
-      SELECT
+      `SELECT
         si.id,
         si.issue_number,
         si.issue_date,
@@ -89,15 +147,14 @@ export async function GET(request) {
         COUNT(sii.id)::int AS total_products,
         COALESCE(SUM(sii.quantity), 0)::int AS total_quantity,
         si.created_at
-      FROM stock_issues si
-      JOIN users u ON u.id = si.issued_by
-      LEFT JOIN stock_issue_items sii ON sii.issue_id = si.id
-      ${whereClause}
-      GROUP BY si.id, u.name
-      ORDER BY si.created_at DESC, si.id DESC
-      LIMIT $${values.length + 1}
-      OFFSET $${values.length + 2}
-      `,
+       FROM stock_issues si
+       JOIN users u ON u.id = si.issued_by
+       LEFT JOIN stock_issue_items sii ON sii.issue_id = si.id
+       ${whereClause}
+       GROUP BY si.id, u.name
+       ORDER BY si.created_at DESC, si.id DESC
+       LIMIT $${values.length + 1}
+       OFFSET $${values.length + 2}`,
       [...values, limit, offset]
     );
 
@@ -121,6 +178,7 @@ export async function GET(request) {
   }
 }
 
+// POST: Mencatat pengeluaran barang dan mengurangi stok.
 export async function POST(request) {
   const auth = await requireAuth();
   if (auth.error) return auth.error;
@@ -162,10 +220,7 @@ export async function POST(request) {
     );
   }
 
-  if (
-    issue_date &&
-    !isValidDate(issue_date)
-  ) {
+  if (issue_date && !isValidDate(issue_date)) {
     return NextResponse.json(
       { success: false, message: "Format tanggal harus YYYY-MM-DD." },
       { status: 400 }
@@ -190,7 +245,8 @@ export async function POST(request) {
       return NextResponse.json(
         {
           success: false,
-          message: "Setiap item harus memiliki product_id dan quantity berupa bilangan bulat positif.",
+          message:
+            "Setiap item harus memiliki product_id dan quantity berupa bilangan bulat positif.",
         },
         { status: 400 }
       );
@@ -223,12 +279,10 @@ export async function POST(request) {
 
     for (const item of sortedItems) {
       const productResult = await client.query(
-        `
-        SELECT id, sku, name, stock_quantity, is_active
-        FROM products
-        WHERE id = $1
-        FOR UPDATE
-        `,
+        `SELECT id, sku, name, stock_quantity, is_active
+         FROM products
+         WHERE id = $1
+         FOR UPDATE`,
         [item.product_id]
       );
 
@@ -269,8 +323,7 @@ export async function POST(request) {
       `ISS-${Date.now()}-${randomUUID().slice(0, 6).toUpperCase()}`;
 
     const issueResult = await client.query(
-      `
-      INSERT INTO stock_issues (
+      `INSERT INTO stock_issues (
         issue_number,
         issue_date,
         purpose,
@@ -278,8 +331,7 @@ export async function POST(request) {
         issued_by
       )
       VALUES ($1, COALESCE($2::date, CURRENT_DATE), $3, $4, $5)
-      RETURNING *
-      `,
+      RETURNING *`,
       [
         issueNumber,
         issue_date || null,
@@ -299,8 +351,7 @@ export async function POST(request) {
       const stockAfter = stockBefore - quantity;
 
       const itemResult = await client.query(
-        `
-        INSERT INTO stock_issue_items (
+        `INSERT INTO stock_issue_items (
           issue_id,
           product_id,
           quantity,
@@ -308,24 +359,20 @@ export async function POST(request) {
           stock_after
         )
         VALUES ($1, $2, $3, $4, $5)
-        RETURNING *
-        `,
+        RETURNING *`,
         [issue.id, product.id, quantity, stockBefore, stockAfter]
       );
 
       await client.query(
-        `
-        UPDATE products
-        SET stock_quantity = $1,
-            updated_at = CURRENT_TIMESTAMP
-        WHERE id = $2
-        `,
+        `UPDATE products
+         SET stock_quantity = $1,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = $2`,
         [stockAfter, product.id]
       );
 
       await client.query(
-        `
-        INSERT INTO stock_movements (
+        `INSERT INTO stock_movements (
           product_id,
           movement_type,
           quantity_change,
@@ -346,8 +393,7 @@ export async function POST(request) {
           $5,
           $6,
           $7
-        )
-        `,
+        )`,
         [
           product.id,
           -quantity,
@@ -366,6 +412,19 @@ export async function POST(request) {
       });
     }
 
+    // Ambil snapshot lengkap setelah seluruh perubahan selesai.
+    const newData = await getStockIssueSnapshot(client, issue.id);
+
+    // Audit berada dalam transaksi yang sama dengan perubahan stok.
+    await writeAuditLog(client, {
+      userId: auth.session.id,
+      action: "CREATE",
+      tableName: "stock_issues",
+      recordId: issue.id,
+      newData,
+      request,
+    });
+
     await client.query("COMMIT");
 
     return NextResponse.json(
@@ -380,7 +439,7 @@ export async function POST(request) {
       { status: 201 }
     );
   } catch (error) {
-    await client.query("ROLLBACK");
+    await client.query("ROLLBACK").catch(() => {});
     console.error("POST stock issue error:", error);
 
     return NextResponse.json(

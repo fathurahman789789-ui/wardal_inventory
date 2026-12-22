@@ -3,8 +3,48 @@ import { NextResponse } from "next/server";
 import { randomUUID } from "crypto";
 import pool from "@/lib/db";
 import { requireAuth } from "@/lib/auth";
-import { parsePagination, isValidDate, isValidUUID, validateDateRange } from '@/lib/validation'
+import {
+  parsePagination,
+  isValidDate,
+  isValidUUID,
+  validateDateRange,
+} from "@/lib/validation";
+import { writeAuditLog } from "@/lib/audit-logs";
 
+// Snapshot opname dan seluruh item untuk kebutuhan audit.
+async function getOpnameSnapshot(db, opnameId) {
+  const opnameResult = await db.query(
+    `SELECT *
+     FROM stock_opnames
+     WHERE id = $1`,
+    [opnameId]
+  );
+
+  if (opnameResult.rowCount === 0) return null;
+
+  const itemsResult = await db.query(
+    `SELECT
+       soi.id,
+       soi.product_id,
+       p.sku,
+       p.name AS product_name,
+       soi.system_stock,
+       soi.physical_stock,
+       soi.difference
+     FROM stock_opname_items soi
+     JOIN products p ON p.id = soi.product_id
+     WHERE soi.opname_id = $1
+     ORDER BY p.name ASC`,
+    [opnameId]
+  );
+
+  return {
+    ...opnameResult.rows[0],
+    items: itemsResult.rows,
+  };
+}
+
+// GET: Daftar stock opname.
 export async function GET(request) {
   const auth = await requireAuth();
   if (auth.error) return auth.error;
@@ -13,16 +53,26 @@ export async function GET(request) {
     const { searchParams } = new URL(request.url);
 
     const pagination = parsePagination(searchParams);
-    if (pagination.error) return NextResponse.json({ success: false, message: pagination.error }, { status: 400 });
-    const { page, limit, offset } = pagination;
+    if (pagination.error) {
+      return NextResponse.json(
+        { success: false, message: pagination.error },
+        { status: 400 }
+      );
+    }
 
+    const { page, limit, offset } = pagination;
     const status = searchParams.get("status");
     const startDate = searchParams.get("start_date");
     const endDate = searchParams.get("end_date");
-    const dateError = validateDateRange(startDate, endDate);
-    if (dateError) return NextResponse.json({ success: false, message: dateError }, { status: 400 });
     const search = searchParams.get("search");
-    if (search && search.length > 100) return NextResponse.json({ success: false, message: "Parameter search maksimal 100 karakter." }, { status: 400 });
+
+    const dateError = validateDateRange(startDate, endDate);
+    if (dateError) {
+      return NextResponse.json(
+        { success: false, message: dateError },
+        { status: 400 }
+      );
+    }
 
     if (status && !["DRAFT", "COMPLETED"].includes(status)) {
       return NextResponse.json(
@@ -30,7 +80,6 @@ export async function GET(request) {
         { status: 400 }
       );
     }
-
 
     if (
       (startDate && !isValidDate(startDate)) ||
@@ -45,6 +94,16 @@ export async function GET(request) {
     if (startDate && endDate && startDate > endDate) {
       return NextResponse.json(
         { success: false, message: "Tanggal awal melebihi tanggal akhir." },
+        { status: 400 }
+      );
+    }
+
+    if (search && search.length > 100) {
+      return NextResponse.json(
+        {
+          success: false,
+          message: "Parameter search maksimal 100 karakter.",
+        },
         { status: 400 }
       );
     }
@@ -80,38 +139,34 @@ export async function GET(request) {
       : "";
 
     const countResult = await pool.query(
-      `
-      SELECT COUNT(*)::int AS total
-      FROM stock_opnames so
-      ${whereClause}
-      `,
+      `SELECT COUNT(*)::int AS total
+       FROM stock_opnames so
+       ${whereClause}`,
       values
     );
 
     const dataResult = await pool.query(
-      `
-      SELECT
-        so.id,
-        so.opname_number,
-        so.opname_date,
-        so.status,
-        so.notes,
-        creator.name AS created_by_name,
-        completer.name AS completed_by_name,
-        COUNT(soi.id)::int AS total_products,
-        COALESCE(SUM(soi.difference), 0)::int AS total_difference,
-        so.completed_at,
-        so.created_at
-      FROM stock_opnames so
-      JOIN users creator ON creator.id = so.created_by
-      LEFT JOIN users completer ON completer.id = so.completed_by
-      LEFT JOIN stock_opname_items soi ON soi.opname_id = so.id
-      ${whereClause}
-      GROUP BY so.id, creator.name, completer.name
-      ORDER BY so.created_at DESC, so.id DESC
-      LIMIT $${values.length + 1}
-      OFFSET $${values.length + 2}
-      `,
+      `SELECT
+         so.id,
+         so.opname_number,
+         so.opname_date,
+         so.status,
+         so.notes,
+         creator.name AS created_by_name,
+         completer.name AS completed_by_name,
+         COUNT(soi.id)::int AS total_products,
+         COALESCE(SUM(soi.difference), 0)::int AS total_difference,
+         so.completed_at,
+         so.created_at
+       FROM stock_opnames so
+       JOIN users creator ON creator.id = so.created_by
+       LEFT JOIN users completer ON completer.id = so.completed_by
+       LEFT JOIN stock_opname_items soi ON soi.opname_id = so.id
+       ${whereClause}
+       GROUP BY so.id, creator.name, completer.name
+       ORDER BY so.created_at DESC, so.id DESC
+       LIMIT $${values.length + 1}
+       OFFSET $${values.length + 2}`,
       [...values, limit, offset]
     );
 
@@ -129,12 +184,16 @@ export async function GET(request) {
     console.error("GET stock opnames error:", error);
 
     return NextResponse.json(
-      { success: false, message: "Gagal mengambil data stock opname." },
+      {
+        success: false,
+        message: "Gagal mengambil data stock opname.",
+      },
       { status: 500 }
     );
   }
 }
 
+// POST: Membuat draft stock opname.
 export async function POST(request) {
   const auth = await requireAuth();
   if (auth.error) return auth.error;
@@ -162,10 +221,7 @@ export async function POST(request) {
     );
   }
 
-  if (
-    opname_date &&
-    !isValidDate(opname_date)
-  ) {
+  if (opname_date && !isValidDate(opname_date)) {
     return NextResponse.json(
       { success: false, message: "Format tanggal harus YYYY-MM-DD." },
       { status: 400 }
@@ -183,6 +239,7 @@ export async function POST(request) {
 
   for (const item of items) {
     if (
+      !item ||
       !isValidUUID(item.product_id) ||
       !Number.isSafeInteger(Number(item.physical_stock)) ||
       Number(item.physical_stock) < 0
@@ -190,7 +247,8 @@ export async function POST(request) {
       return NextResponse.json(
         {
           success: false,
-          message: "Setiap item harus memiliki product_id dan physical_stock berupa bilangan bulat minimal 0.",
+          message:
+            "Setiap item harus memiliki product_id dan physical_stock berupa bilangan bulat minimal 0.",
         },
         { status: 400 }
       );
@@ -214,7 +272,7 @@ export async function POST(request) {
   try {
     await client.query("BEGIN");
 
-    // Urutkan ID agar penguncian produk konsisten.
+    // Kunci produk berdasarkan urutan ID untuk menghindari deadlock.
     const sortedItems = [...items].sort((a, b) =>
       a.product_id.localeCompare(b.product_id)
     );
@@ -223,12 +281,10 @@ export async function POST(request) {
 
     for (const item of sortedItems) {
       const productResult = await client.query(
-        `
-        SELECT id, sku, name, stock_quantity
-        FROM products
-        WHERE id = $1
-        FOR UPDATE
-        `,
+        `SELECT id, sku, name, stock_quantity
+         FROM products
+         WHERE id = $1
+         FOR UPDATE`,
         [item.product_id]
       );
 
@@ -245,16 +301,14 @@ export async function POST(request) {
       `OPN-${Date.now()}-${randomUUID().slice(0, 6).toUpperCase()}`;
 
     const opnameResult = await client.query(
-      `
-      INSERT INTO stock_opnames (
+      `INSERT INTO stock_opnames (
         opname_number,
         opname_date,
         notes,
         created_by
       )
       VALUES ($1, COALESCE($2::date, CURRENT_DATE), $3, $4)
-      RETURNING *
-      `,
+      RETURNING *`,
       [
         opnameNumber,
         opname_date || null,
@@ -264,33 +318,37 @@ export async function POST(request) {
     );
 
     const opname = opnameResult.rows[0];
-    const createdItems = [];
 
     for (const item of items) {
       const product = lockedProducts.get(item.product_id);
-      const systemStock = Number(product.stock_quantity);
-      const physicalStock = Number(item.physical_stock);
 
-      const itemResult = await client.query(
-        `
-        INSERT INTO stock_opname_items (
+      await client.query(
+        `INSERT INTO stock_opname_items (
           opname_id,
           product_id,
           system_stock,
           physical_stock
         )
-        VALUES ($1, $2, $3, $4)
-        RETURNING *
-        `,
-        [opname.id, product.id, systemStock, physicalStock]
+        VALUES ($1, $2, $3, $4)`,
+        [
+          opname.id,
+          product.id,
+          Number(product.stock_quantity),
+          Number(item.physical_stock),
+        ]
       );
-
-      createdItems.push({
-        ...itemResult.rows[0],
-        product_name: product.name,
-        sku: product.sku,
-      });
     }
+
+    const newData = await getOpnameSnapshot(client, opname.id);
+
+    await writeAuditLog(client, {
+      userId: auth.session.id,
+      action: "CREATE",
+      tableName: "stock_opnames",
+      recordId: opname.id,
+      newData,
+      request,
+    });
 
     await client.query("COMMIT");
 
@@ -298,15 +356,12 @@ export async function POST(request) {
       {
         success: true,
         message: "Draft stock opname berhasil dibuat.",
-        data: {
-          ...opname,
-          items: createdItems,
-        },
+        data: newData,
       },
       { status: 201 }
     );
   } catch (error) {
-    await client.query("ROLLBACK");
+    await client.query("ROLLBACK").catch(() => {});
     console.error("POST stock opname error:", error);
 
     return NextResponse.json(

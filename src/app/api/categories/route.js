@@ -1,9 +1,15 @@
+
 import { NextResponse } from "next/server";
 import pool from "@/lib/db";
+import { requireAuth } from "@/lib/auth";
+import { writeAuditLog } from "@/lib/audit-logs";
 
 // GET /api/categories?status=active|inactive|all
 export async function GET(request) {
   try {
+    const auth = await requireAuth();
+    if (auth.error) return auth.error;
+
     const { searchParams } = new URL(request.url);
     const status = searchParams.get("status") || "active";
 
@@ -49,6 +55,9 @@ export async function GET(request) {
 
 // POST /api/categories
 export async function POST(request) {
+  const auth = await requireAuth();
+  if (auth.error) return auth.error;
+
   const client = await pool.connect();
 
   try {
@@ -78,9 +87,8 @@ export async function POST(request) {
 
     await client.query("BEGIN");
 
-    // Cari kategori dengan nama yang sama persis.
     const existing = await client.query(
-      `SELECT id, name, is_active
+      `SELECT id, name, description, is_active, created_at
        FROM categories
        WHERE name = $1
        FOR UPDATE`,
@@ -102,7 +110,6 @@ export async function POST(request) {
         );
       }
 
-      // Jika kategori ditemukan tetapi nonaktif, aktifkan kembali.
       const reactivated = await client.query(
         `UPDATE categories
          SET is_active = TRUE,
@@ -111,6 +118,16 @@ export async function POST(request) {
          RETURNING id, name, description, is_active, created_at`,
         [description, category.id]
       );
+
+      await writeAuditLog(client, {
+        userId: auth.session.id,
+        action: "ACTIVATE",
+        tableName: "categories",
+        recordId: category.id,
+        oldData: category,
+        newData: reactivated.rows[0],
+        request,
+      });
 
       await client.query("COMMIT");
 
@@ -124,7 +141,6 @@ export async function POST(request) {
       );
     }
 
-    // Jika belum pernah ada, buat kategori baru.
     const result = await client.query(
       `INSERT INTO categories (name, description)
        VALUES ($1, $2)
@@ -132,18 +148,34 @@ export async function POST(request) {
       [name, description]
     );
 
+    const newCategory = result.rows[0];
+
+    await writeAuditLog(client, {
+      userId: auth.session.id,
+      action: "CREATE",
+      tableName: "categories",
+      recordId: newCategory.id,
+      oldData: null,
+      newData: newCategory,
+      request,
+    });
+
     await client.query("COMMIT");
 
     return NextResponse.json(
       {
         success: true,
         message: "Kategori berhasil ditambahkan.",
-        data: result.rows[0],
+        data: newCategory,
       },
       { status: 201 }
     );
   } catch (error) {
-    await client.query("ROLLBACK");
+    try {
+      await client.query("ROLLBACK");
+    } catch (rollbackError) {
+      console.error("POST categories rollback error:", rollbackError);
+    }
 
     console.error("POST categories error:", error);
 

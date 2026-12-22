@@ -1,11 +1,19 @@
 import { NextResponse } from "next/server";
 import pool from "@/lib/db";
+import { requireAuth } from "@/lib/auth";
+import { writeAuditLog } from "@/lib/audit-logs";
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // PATCH /api/categories/[id]
 export async function PATCH(request, { params }) {
+  const auth = await requireAuth();
+  if (auth.error) return auth.error;
+
+  const client = await pool.connect();
+  let transactionStarted = false;
+
   try {
     const { id } = await params;
 
@@ -93,9 +101,33 @@ export async function PATCH(request, { params }) {
       );
     }
 
+    await client.query("BEGIN");
+    transactionStarted = true;
+
+    // Ambil data lama dan kunci baris selama transaksi.
+    const oldResult = await client.query(
+      `SELECT id, name, description, is_active, created_at
+       FROM categories
+       WHERE id = $1
+       FOR UPDATE`,
+      [id]
+    );
+
+    if (oldResult.rows.length === 0) {
+      await client.query("ROLLBACK");
+      transactionStarted = false;
+
+      return NextResponse.json(
+        { success: false, message: "Kategori tidak ditemukan." },
+        { status: 404 }
+      );
+    }
+
+    const oldCategory = oldResult.rows[0];
+
     values.push(id);
 
-    const result = await pool.query(
+    const result = await client.query(
       `UPDATE categories
        SET ${fields.join(", ")}
        WHERE id = $${values.length}
@@ -103,19 +135,43 @@ export async function PATCH(request, { params }) {
       values
     );
 
-    if (result.rows.length === 0) {
-      return NextResponse.json(
-        { success: false, message: "Kategori tidak ditemukan." },
-        { status: 404 }
-      );
+    const newCategory = result.rows[0];
+
+    let action = "UPDATE";
+
+    if (oldCategory.is_active && !newCategory.is_active) {
+      action = "DEACTIVATE";
+    } else if (!oldCategory.is_active && newCategory.is_active) {
+      action = "ACTIVATE";
     }
+
+    await writeAuditLog(client, {
+      userId: auth.session.id,
+      action,
+      tableName: "categories",
+      recordId: id,
+      oldData: oldCategory,
+      newData: newCategory,
+      request,
+    });
+
+    await client.query("COMMIT");
+    transactionStarted = false;
 
     return NextResponse.json({
       success: true,
       message: "Kategori berhasil diperbarui.",
-      data: result.rows[0],
+      data: newCategory,
     });
   } catch (error) {
+    if (transactionStarted) {
+      try {
+        await client.query("ROLLBACK");
+      } catch (rollbackError) {
+        console.error("PATCH categories rollback error:", rollbackError);
+      }
+    }
+
     console.error("PATCH categories error:", error);
 
     if (error.code === "23505") {
@@ -135,11 +191,19 @@ export async function PATCH(request, { params }) {
       },
       { status: 500 }
     );
+  } finally {
+    client.release();
   }
 }
 
 // DELETE /api/categories/[id]
 export async function DELETE(request, { params }) {
+  const auth = await requireAuth();
+  if (auth.error) return auth.error;
+
+  const client = await pool.connect();
+  let transactionStarted = false;
+
   try {
     const { id } = await params;
 
@@ -150,16 +214,24 @@ export async function DELETE(request, { params }) {
       );
     }
 
-    const result = await pool.query(
-      `UPDATE categories
-       SET is_active = FALSE
+    await client.query("BEGIN");
+    transactionStarted = true;
+
+    const oldResult = await client.query(
+      `SELECT id, name, description, is_active, created_at
+       FROM categories
        WHERE id = $1
-         AND is_active = TRUE
-       RETURNING id, name, description, is_active, created_at`,
+       FOR UPDATE`,
       [id]
     );
 
-    if (result.rows.length === 0) {
+    if (
+      oldResult.rows.length === 0 ||
+      !oldResult.rows[0].is_active
+    ) {
+      await client.query("ROLLBACK");
+      transactionStarted = false;
+
       return NextResponse.json(
         {
           success: false,
@@ -169,12 +241,45 @@ export async function DELETE(request, { params }) {
       );
     }
 
+    const oldCategory = oldResult.rows[0];
+
+    const result = await client.query(
+      `UPDATE categories
+       SET is_active = FALSE
+       WHERE id = $1
+       RETURNING id, name, description, is_active, created_at`,
+      [id]
+    );
+
+    const newCategory = result.rows[0];
+
+    await writeAuditLog(client, {
+      userId: auth.session.id,
+      action: "DEACTIVATE",
+      tableName: "categories",
+      recordId: id,
+      oldData: oldCategory,
+      newData: newCategory,
+      request,
+    });
+
+    await client.query("COMMIT");
+    transactionStarted = false;
+
     return NextResponse.json({
       success: true,
       message: "Kategori berhasil dinonaktifkan.",
-      data: result.rows[0],
+      data: newCategory,
     });
   } catch (error) {
+    if (transactionStarted) {
+      try {
+        await client.query("ROLLBACK");
+      } catch (rollbackError) {
+        console.error("DELETE categories rollback error:", rollbackError);
+      }
+    }
+
     console.error("DELETE categories error:", error);
 
     return NextResponse.json(
@@ -184,5 +289,7 @@ export async function DELETE(request, { params }) {
       },
       { status: 500 }
     );
+  } finally {
+    client.release();
   }
 }

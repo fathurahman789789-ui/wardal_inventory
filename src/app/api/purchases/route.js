@@ -2,7 +2,50 @@ import { NextResponse } from 'next/server'
 import { randomUUID } from 'crypto'
 import pool from '@/lib/db'
 import { requireAuth, requireAdmin } from '@/lib/auth'
-import { parsePagination, isValidDate, isValidUUID } from '@/lib/validation'
+import {
+  parsePagination,
+  isValidDate,
+  isValidUUID
+} from '@/lib/validation'
+import { writeAuditLog } from '@/lib/audit-logs'
+
+// Mengambil snapshot pembelian beserta detail item.
+async function getPurchaseSnapshot(db, purchaseId) {
+  const purchaseResult = await db.query(
+    `SELECT
+        p.*,
+        s.name AS supplier_name
+     FROM purchases p
+     JOIN suppliers s ON s.id = p.supplier_id
+     WHERE p.id = $1`,
+    [purchaseId]
+  )
+
+  if (purchaseResult.rowCount === 0) {
+    return null
+  }
+
+  const itemsResult = await db.query(
+    `SELECT
+        pi.id,
+        pi.product_id,
+        pr.sku,
+        pr.name AS product_name,
+        pi.quantity,
+        pi.unit_cost,
+        pi.subtotal
+     FROM purchase_items pi
+     JOIN products pr ON pr.id = pi.product_id
+     WHERE pi.purchase_id = $1
+     ORDER BY pi.created_at ASC`,
+    [purchaseId]
+  )
+
+  return {
+    ...purchaseResult.rows[0],
+    items: itemsResult.rows
+  }
+}
 
 // Menampilkan daftar pembelian
 export async function GET(request) {
@@ -15,11 +58,34 @@ export async function GET(request) {
     const search = searchParams.get('search') || ''
     const status = searchParams.get('status')
     const supplierId = searchParams.get('supplier_id')
-    if (supplierId && !isValidUUID(supplierId)) return NextResponse.json({ success: false, message: 'ID supplier tidak valid' }, { status: 400 })
 
-    const pagination = parsePagination(searchParams);
-    if (pagination.error) return NextResponse.json({ success: false, message: pagination.error }, { status: 400 });
-    const { page, limit, offset } = pagination;
+    if (search.length > 100) {
+      return NextResponse.json(
+        {
+          success: false,
+          message: 'Parameter search maksimal 100 karakter'
+        },
+        { status: 400 }
+      )
+    }
+
+    if (supplierId && !isValidUUID(supplierId)) {
+      return NextResponse.json(
+        { success: false, message: 'ID supplier tidak valid' },
+        { status: 400 }
+      )
+    }
+
+    const pagination = parsePagination(searchParams)
+
+    if (pagination.error) {
+      return NextResponse.json(
+        { success: false, message: pagination.error },
+        { status: 400 }
+      )
+    }
+
+    const { page, limit, offset } = pagination
 
     const conditions = []
     const values = []
@@ -80,23 +146,26 @@ export async function GET(request) {
       [...values, limit, offset]
     )
 
+    const total = Number(countResult.rows[0].total)
+
     return NextResponse.json({
       success: true,
       data: dataResult.rows,
       pagination: {
         page,
         limit,
-        total: Number(countResult.rows[0].total),
-        totalPages: Math.ceil(
-          Number(countResult.rows[0].total) / limit
-        )
+        total,
+        totalPages: Math.ceil(total / limit)
       }
     })
   } catch (error) {
     console.error('GET purchases error:', error)
 
     return NextResponse.json(
-      { success: false, message: 'Gagal mengambil data pembelian' },
+      {
+        success: false,
+        message: 'Gagal mengambil data pembelian'
+      },
       { status: 500 }
     )
   }
@@ -109,6 +178,7 @@ export async function POST(request) {
   try {
     const auth = await requireAdmin()
     if (auth.error) return auth.error
+
     client = await pool.connect()
 
     const body = await request.json()
@@ -122,7 +192,12 @@ export async function POST(request) {
       items
     } = body
 
-    if (!isValidUUID(supplier_id) || !Array.isArray(items) || items.length === 0) {
+    // Validasi supplier dan item
+    if (
+      !isValidUUID(supplier_id) ||
+      !Array.isArray(items) ||
+      items.length === 0
+    ) {
       return NextResponse.json(
         {
           success: false,
@@ -134,7 +209,23 @@ export async function POST(request) {
 
     if (items.length > 100) {
       return NextResponse.json(
-        { success: false, message: 'Maksimal 100 produk per pembelian' },
+        {
+          success: false,
+          message: 'Maksimal 100 produk per pembelian'
+        },
+        { status: 400 }
+      )
+    }
+
+    if (
+      notes !== null &&
+      typeof notes !== 'string'
+    ) {
+      return NextResponse.json(
+        {
+          success: false,
+          message: 'Notes harus berupa teks'
+        },
         { status: 400 }
       )
     }
@@ -149,7 +240,23 @@ export async function POST(request) {
       taxValue < 0
     ) {
       return NextResponse.json(
-        { success: false, message: 'Diskon atau pajak tidak valid' },
+        {
+          success: false,
+          message: 'Diskon atau pajak tidak valid'
+        },
+        { status: 400 }
+      )
+    }
+
+    if (
+      purchase_date &&
+      !isValidDate(purchase_date)
+    ) {
+      return NextResponse.json(
+        {
+          success: false,
+          message: 'Format tanggal harus YYYY-MM-DD'
+        },
         { status: 400 }
       )
     }
@@ -157,7 +264,13 @@ export async function POST(request) {
     const productIds = items.map(item => item.product_id)
 
     if (productIds.some(id => !isValidUUID(id))) {
-      return NextResponse.json({ success: false, message: 'ID produk tidak valid' }, { status: 400 })
+      return NextResponse.json(
+        {
+          success: false,
+          message: 'ID produk tidak valid'
+        },
+        { status: 400 }
+      )
     }
 
     if (
@@ -193,36 +306,31 @@ export async function POST(request) {
       }
     }
 
-    if (
-      purchase_date &&
-      !isValidDate(purchase_date)
-    ) {
-      return NextResponse.json(
-        { success: false, message: 'Format tanggal harus YYYY-MM-DD' },
-        { status: 400 }
-      )
-    }
-
     await client.query('BEGIN')
 
     // Periksa supplier
     const supplierResult = await client.query(
       `SELECT id
        FROM suppliers
-       WHERE id = $1 AND is_active = TRUE
+       WHERE id = $1
+         AND is_active = TRUE
        FOR SHARE`,
       [supplier_id]
     )
 
     if (supplierResult.rowCount === 0) {
-      if (client) await client.query('ROLLBACK').catch(() => {})
+      await client.query('ROLLBACK')
 
       return NextResponse.json(
-        { success: false, message: 'Supplier tidak ditemukan atau tidak aktif' },
+        {
+          success: false,
+          message: 'Supplier tidak ditemukan atau tidak aktif'
+        },
         { status: 404 }
       )
     }
 
+    // Periksa seluruh produk
     const productResult = await client.query(
       `SELECT id
        FROM products
@@ -233,17 +341,22 @@ export async function POST(request) {
     )
 
     if (productResult.rowCount !== productIds.length) {
-      if (client) await client.query('ROLLBACK').catch(() => {})
+      await client.query('ROLLBACK')
 
       return NextResponse.json(
-        { success: false, message: 'Ada produk yang tidak ditemukan atau tidak aktif' },
+        {
+          success: false,
+          message: 'Ada produk yang tidak ditemukan atau tidak aktif'
+        },
         { status: 400 }
       )
     }
 
+    // Membuat nomor pembelian
     const purchaseNumber =
       `PUR-${Date.now()}-${randomUUID().slice(0, 6).toUpperCase()}`
 
+    // Membuat header pembelian
     const purchaseResult = await client.query(
       `INSERT INTO purchases (
           purchase_number,
@@ -256,8 +369,14 @@ export async function POST(request) {
           created_by
        )
        VALUES (
-          $1, $2, COALESCE($3::date, CURRENT_DATE),
-          'ORDERED', $4, $5, $6, $7
+          $1,
+          $2,
+          COALESCE($3::date, CURRENT_DATE),
+          'ORDERED',
+          $4,
+          $5,
+          $6,
+          $7
        )
        RETURNING id, purchase_number`,
       [
@@ -273,6 +392,7 @@ export async function POST(request) {
 
     const purchase = purchaseResult.rows[0]
 
+    // Membuat detail pembelian
     for (const item of items) {
       await client.query(
         `INSERT INTO purchase_items (
@@ -282,7 +402,13 @@ export async function POST(request) {
             unit_cost,
             subtotal
          )
-         VALUES ($1, $2, $3::INTEGER, $4::NUMERIC, $3::INTEGER * $4::NUMERIC)`,
+         VALUES (
+            $1,
+            $2,
+            $3::INTEGER,
+            $4::NUMERIC,
+            $3::INTEGER * $4::NUMERIC
+         )`,
         [
           purchase.id,
           item.product_id,
@@ -292,6 +418,7 @@ export async function POST(request) {
       )
     }
 
+    // Menghitung subtotal dan total
     const totalResult = await client.query(
       `UPDATE purchases
        SET
@@ -311,6 +438,22 @@ export async function POST(request) {
       [purchase.id]
     )
 
+    // Ambil data lengkap untuk audit
+    const snapshot = await getPurchaseSnapshot(
+      client,
+      purchase.id
+    )
+
+    // Catat audit sebelum COMMIT
+    await writeAuditLog(client, {
+      userId: auth.session.id,
+      action: 'CREATE',
+      tableName: 'purchases',
+      recordId: purchase.id,
+      newData: snapshot,
+      request
+    })
+
     await client.query('COMMIT')
 
     return NextResponse.json(
@@ -322,38 +465,40 @@ export async function POST(request) {
       { status: 201 }
     )
   } catch (error) {
-    if (client) await client.query('ROLLBACK').catch(() => {})
+    if (client) {
+      await client.query('ROLLBACK').catch(() => {})
+    }
+
     console.error('POST purchases error:', error)
 
     if (error.code === '23505') {
       return NextResponse.json(
-        { success: false, message: 'Nomor pembelian sudah digunakan' },
+        {
+          success: false,
+          message: 'Nomor pembelian sudah digunakan'
+        },
         { status: 409 }
       )
     }
 
     if (error.code === '22P02') {
       return NextResponse.json(
-        { success: false, message: 'Format ID tidak valid' },
+        {
+          success: false,
+          message: 'Format ID tidak valid'
+        },
         { status: 400 }
       )
     }
 
-      console.error("Gagal membuat pembelian:", {
-      message: error.message,
-      code: error.code,
-      detail: error.detail,
-      constraint: error.constraint,
-      table: error.table,
-      column: error.column,
-    });
-
     return NextResponse.json(
-      { success: false, message: 'Gagal membuat pembelian' },
+      {
+        success: false,
+        message: 'Gagal membuat pembelian'
+      },
       { status: 500 }
     )
   } finally {
     client?.release()
   }
 }
-
