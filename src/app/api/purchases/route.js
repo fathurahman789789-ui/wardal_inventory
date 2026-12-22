@@ -1,9 +1,8 @@
-
 import { NextResponse } from 'next/server'
 import { randomUUID } from 'crypto'
 import pool from '@/lib/db'
 import { requireAuth, requireAdmin } from '@/lib/auth'
-import { parsePagination, validateDateRange, isValidUUID } from '@/lib/validation'
+import { parsePagination, isValidDate, isValidUUID } from '@/lib/validation'
 
 // Menampilkan daftar pembelian
 export async function GET(request) {
@@ -258,7 +257,7 @@ export async function POST(request) {
        )
        VALUES (
           $1, $2, COALESCE($3::date, CURRENT_DATE),
-          'DRAFT', $4, $5, $6, $7
+          'ORDERED', $4, $5, $6, $7
        )
        RETURNING id, purchase_number`,
       [

@@ -76,7 +76,7 @@ export async function GET(request, { params }) {
   }
 }
 
-// Edit draft atau konfirmasi pembelian
+// Edit order atau konfirmasi pembelian
 export async function PATCH(request, { params }) {
   let client
 
@@ -117,13 +117,13 @@ export async function PATCH(request, { params }) {
 
     const current = currentResult.rows[0]
 
-    if (current.status !== 'DRAFT') {
+    if (current.status !== 'ORDERED') {
       if (client) await client.query('ROLLBACK').catch(() => {})
 
       return NextResponse.json(
         {
           success: false,
-          message: 'Hanya pembelian berstatus DRAFT yang dapat diubah'
+          message: 'Hanya pembelian berstatus ORDERED yang dapat diubah'
         },
         { status: 409 }
       )
@@ -310,7 +310,7 @@ export async function PATCH(request, { params }) {
 
     const newStatus = body.status ?? current.status
 
-    if (!['DRAFT', 'ORDERED', 'CANCELLED'].includes(newStatus)) {
+    if (!['ORDERED', 'CANCELLED'].includes(newStatus)) {
       if (client) await client.query('ROLLBACK').catch(() => {})
 
       return NextResponse.json(
@@ -375,7 +375,7 @@ export async function PATCH(request, { params }) {
   }
 }
 
-// Membatalkan draft pembelian
+// Membatalkan order pembelian
 export async function DELETE(request, { params }) {
   try {
     const auth = await requireAdmin()
@@ -396,7 +396,7 @@ export async function DELETE(request, { params }) {
           status = 'CANCELLED',
           updated_at = CURRENT_TIMESTAMP
        WHERE id = $1
-         AND status = 'DRAFT'
+         AND status = 'ORDERED'
        RETURNING id, purchase_number, status`,
       [id]
     )
@@ -405,7 +405,7 @@ export async function DELETE(request, { params }) {
       return NextResponse.json(
         {
           success: false,
-          message: 'Pembelian tidak ditemukan atau bukan berstatus DRAFT'
+          message: 'Pembelian tidak ditemukan atau bukan berstatus ORDERED'
         },
         { status: 404 }
       )

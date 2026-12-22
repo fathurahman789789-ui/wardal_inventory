@@ -1,6 +1,24 @@
-
 @import "tailwindcss";
 
+@layer components {
+  .form-input {
+      width: 100%;
+    border-radius: 0.75rem;
+    border: 1px solid #e2e8f0;
+    background: #fff;
+    padding: 0.625rem 0.75rem;
+    font-size: 0.875rem;
+    line-height: 1.25rem;
+    color: #334155;
+    outline: none;
+    transition: border-color 150ms ease, box-shadow 150ms ease;
+
+  .form-input:focus {
+    border-color: #3b82f6;
+    box-shadow: 0 0 0 2px #dbeafe;
+  }
+  }
+}
 :root {
   --background: #f5f7fb;
   --foreground: #1e293b;
