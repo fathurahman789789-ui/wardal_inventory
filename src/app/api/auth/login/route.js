@@ -2,19 +2,54 @@ import { NextResponse } from 'next/server'
 import bcrypt from 'bcryptjs'
 import pool from '@/lib/db'
 import { createToken } from '@/lib/auth'
+import { checkRateLimit, recordFailure, clearFailures } from '@/lib/rate-limit'
 
 export const runtime = 'nodejs'
 
+const GENERIC_ERROR = 'Email atau password salah'
+
+const DUMMY_HASH = bcrypt.hashSync('dummy-password-untuk-pembanding', 12)
+
+function clientIp(request) {
+  return (
+    request.headers.get('x-forwarded-for')?.split(',')[0].trim() ||
+    request.headers.get('x-real-ip') ||
+    'unknown'
+  )
+}
+
+function jsonError(message, status, headers) {
+  return NextResponse.json({ success: false, message }, { status, headers })
+}
+
 export async function POST(request) {
   try {
-    const body = await request.json()
+    const body = await request.json().catch(() => null)
+
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      return jsonError('Body permintaan tidak valid', 400)
+    }
+
     const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : ''
     const password = typeof body.password === 'string' ? body.password : ''
 
     if (!email || !password) {
-      return NextResponse.json(
-        { success: false, message: 'Email dan password wajib diisi' },
-        { status: 400 }
+      return jsonError('Email dan password wajib diisi', 400)
+    }
+
+    if (email.length > 255 || password.length > 1024) {
+      return jsonError(GENERIC_ERROR, 401)
+    }
+
+    // Batasi percobaan per kombinasi IP + email.
+    const rateKey = `${clientIp(request)}:${email}`
+    const limit = checkRateLimit(rateKey)
+
+    if (!limit.allowed) {
+      return jsonError(
+        'Terlalu banyak percobaan login. Coba lagi beberapa menit lagi.',
+        429,
+        { 'Retry-After': String(limit.retryAfterSeconds) }
       )
     }
 
@@ -28,21 +63,18 @@ export async function POST(request) {
 
     const dbUser = result.rows[0]
 
-    if (!dbUser || !dbUser.is_active) {
-      return NextResponse.json(
-        { success: false, message: 'Email atau password salah' },
-        { status: 401 }
-      )
+    // Selalu jalankan bcrypt.compare, juga saat akun tidak ada atau nonaktif.
+    const isPasswordValid = await bcrypt.compare(
+      password,
+      dbUser?.password_hash ?? DUMMY_HASH
+    )
+
+    if (!dbUser || !dbUser.is_active || !isPasswordValid) {
+      recordFailure(rateKey)
+      return jsonError(GENERIC_ERROR, 401)
     }
 
-    const isPasswordValid = await bcrypt.compare(password, dbUser.password_hash)
-
-    if (!isPasswordValid) {
-      return NextResponse.json(
-        { success: false, message: 'Email atau password salah' },
-        { status: 401 }
-      )
-    }
+    clearFailures(rateKey)
 
     const userData = {
       id: dbUser.id,
@@ -73,9 +105,7 @@ export async function POST(request) {
     return response
   } catch (error) {
     console.error('POST /api/auth/login:', error)
-    return NextResponse.json(
-      { success: false, message: error.message || 'Gagal login' },
-      { status: 500 }
-    )
+    // Pesan error internal (misalnya konfigurasi atau database) tidak dikirim ke klien.
+    return jsonError('Gagal login. Silakan coba lagi.', 500)
   }
 }

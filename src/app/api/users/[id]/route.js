@@ -1,674 +1,291 @@
-import { NextResponse } from 'next/server'
-import pool from '@/lib/db'
-import { requireAuth, requireAdmin } from '@/lib/auth'
-import { isValidUUID, isValidDate } from '@/lib/validation'
-import { writeAuditLog } from '@/lib/audit-logs'
+import pool from "@/lib/db";
+import bcrypt from "bcryptjs";
+import { requireAdmin } from "@/lib/auth";
+import { writeAuditLog } from "@/lib/audit-logs";
+import {
+  isValidUUID,
+  fail,
+  readJsonObject,
+  validateProfile,
+  validatePassword,
+} from "@/lib/validation";
 
-const UUID_REGEX =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+export const runtime = "nodejs";
 
-// Mengambil snapshot pembelian beserta detail item.
-async function getPurchaseSnapshot(db, purchaseId) {
-  const purchaseResult = await db.query(
-    `SELECT
-        p.*,
-        s.name AS supplier_name
-     FROM purchases p
-     JOIN suppliers s ON s.id = p.supplier_id
-     WHERE p.id = $1`,
-    [purchaseId]
-  )
+const USER_COLUMNS = "id, name, email, role, is_active, created_at, updated_at";
 
-  if (purchaseResult.rowCount === 0) {
-    return null
+const ADMIN_GUARD_LOCK = 7142026;
+
+async function countActiveAdmins(client) {
+  const result = await client.query(
+    "SELECT COUNT(*)::int AS total FROM users WHERE role = 'ADMIN' AND is_active = TRUE"
+  );
+  return result.rows[0].total;
+}
+
+// Memulai transaksi, mengambil kunci, lalu mengunci baris target (aktif maupun nonaktif).
+async function beginAndLockTarget(client, id) {
+  await client.query("BEGIN");
+  await client.query("SELECT pg_advisory_xact_lock($1)", [ADMIN_GUARD_LOCK]);
+  const result = await client.query(
+    `SELECT ${USER_COLUMNS} FROM users WHERE id = $1 FOR UPDATE`,
+    [id]
+  );
+  return result.rows[0] || null;
+}
+
+// Mengaktifkan atau menonaktifkan pengguna. Mengembalikan { response } jika ditolak.
+async function applyStatusChange(client, { target, isActive, auth, request }) {
+  if (target.id === auth.session.id && !isActive) {
+    return { response: fail("Kamu tidak dapat menonaktifkan akun sendiri.", 403) };
   }
 
-  const itemsResult = await db.query(
-    `SELECT
-        pi.id,
-        pi.product_id,
-        pr.sku,
-        pr.name AS product_name,
-        pi.quantity,
-        pi.unit_cost,
-        pi.subtotal
-     FROM purchase_items pi
-     JOIN products pr ON pr.id = pi.product_id
-     WHERE pi.purchase_id = $1
-     ORDER BY pi.created_at ASC`,
-    [purchaseId]
-  )
+  if (target.is_active === isActive) {
+    return {
+      response: fail(isActive ? "Pengguna sudah aktif." : "Pengguna sudah nonaktif.", 409),
+    };
+  }
+
+  if (!isActive && target.role === "ADMIN" && (await countActiveAdmins(client)) <= 1) {
+    return {
+      response: fail(
+        "Admin terakhir tidak dapat dinonaktifkan. Aktifkan admin lain terlebih dahulu.",
+        409
+      ),
+    };
+  }
+
+  // token_version dinaikkan agar sesi yang masih aktif langsung tidak berlaku.
+  const result = await client.query(
+    `UPDATE users
+     SET is_active = $2,
+         token_version = token_version + 1,
+         updated_at = CURRENT_TIMESTAMP
+     WHERE id = $1
+     RETURNING ${USER_COLUMNS}`,
+    [target.id, isActive]
+  );
+  const updated = result.rows[0];
+
+  await writeAuditLog(client, {
+    userId: auth.session.id,
+    action: isActive ? "ACTIVATE" : "DEACTIVATE",
+    tableName: "users",
+    recordId: target.id,
+    oldData: target,
+    newData: updated,
+    request,
+  });
 
   return {
-    ...purchaseResult.rows[0],
-    items: itemsResult.rows
-  }
+    updated,
+    message: isActive
+      ? "Pengguna berhasil diaktifkan."
+      : "Pengguna berhasil dinonaktifkan.",
+  };
 }
 
-// Detail pembelian
-export async function GET(request, { params }) {
-  try {
-    const auth = await requireAuth()
-    if (auth.error) return auth.error
-
-    const { id } = await params
-
-    if (!UUID_REGEX.test(id)) {
-      return NextResponse.json(
-        {
-          success: false,
-          message: 'ID pembelian tidak valid'
-        },
-        { status: 400 }
-      )
-    }
-
-    const snapshot = await getPurchaseSnapshot(pool, id)
-
-    if (!snapshot) {
-      return NextResponse.json(
-        {
-          success: false,
-          message: 'Pembelian tidak ditemukan'
-        },
-        { status: 404 }
-      )
-    }
-
-    // Ambil informasi tambahan untuk tampilan detail.
-    const purchaseResult = await pool.query(
-      `SELECT
-          u.name AS created_by_name,
-          s.phone AS supplier_phone,
-          s.email AS supplier_email
-       FROM purchases p
-       JOIN suppliers s ON s.id = p.supplier_id
-       JOIN users u ON u.id = p.created_by
-       WHERE p.id = $1`,
-      [id]
-    )
-
-    return NextResponse.json({
-      success: true,
-      data: {
-        ...snapshot,
-        ...purchaseResult.rows[0]
-      }
-    })
-  } catch (error) {
-    console.error('GET purchase detail error:', error)
-
-    return NextResponse.json(
-      {
-        success: false,
-        message: 'Gagal mengambil detail pembelian'
-      },
-      { status: 500 }
-    )
-  }
-}
-
-// Edit order atau ubah status pembelian
+// PATCH /api/users/:id
+// - { is_active: true|false }                 -> aktifkan / nonaktifkan
+// - { name, email, role, password? }          -> ubah data pengguna
 export async function PATCH(request, { params }) {
-  let client
+  const auth = await requireAdmin();
+  if (auth.error) return auth.error;
+
+  let client;
+  let transactionStarted = false;
 
   try {
-    const auth = await requireAdmin()
-    if (auth.error) return auth.error
+    const { id } = await params;
+    if (!isValidUUID(id)) return fail("ID pengguna tidak valid.", 400);
 
-    const { id } = await params
+    const body = await readJsonObject(request);
+    if (!body) return fail("Body permintaan tidak valid.", 400);
 
-    if (!UUID_REGEX.test(id)) {
-      return NextResponse.json(
-        {
-          success: false,
-          message: 'ID pembelian tidak valid'
-        },
-        { status: 400 }
-      )
-    }
+    const isStatusChange = Object.hasOwn(body, "is_active");
 
-    const body = await request.json()
+    let name, email, role, passwordHash = null;
 
-    if (
-      !body ||
-      typeof body !== 'object' ||
-      Array.isArray(body)
-    ) {
-      return NextResponse.json(
-        {
-          success: false,
-          message: 'Format data tidak valid'
-        },
-        { status: 400 }
-      )
-    }
+    if (isStatusChange) {
+      if (typeof body.is_active !== "boolean") {
+        return fail("is_active harus berupa true atau false.", 400);
+      }
+      if (Object.keys(body).some((key) => key !== "is_active")) {
+        return fail("Perubahan status tidak boleh digabung dengan data lain.", 400);
+      }
+    } else {
+      name = typeof body.name === "string" ? body.name.trim() : "";
+      email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
+      role = body.role;
 
-    client = await pool.connect()
-    await client.query('BEGIN')
-
-    // Kunci pembelian agar tidak diubah bersamaan.
-    const currentResult = await client.query(
-      `SELECT *
-       FROM purchases
-       WHERE id = $1
-       FOR UPDATE`,
-      [id]
-    )
-
-    if (currentResult.rowCount === 0) {
-      await client.query('ROLLBACK')
-
-      return NextResponse.json(
-        {
-          success: false,
-          message: 'Pembelian tidak ditemukan'
-        },
-        { status: 404 }
-      )
-    }
-
-    const current = currentResult.rows[0]
-
-    if (current.status !== 'ORDERED') {
-      await client.query('ROLLBACK')
-
-      return NextResponse.json(
-        {
-          success: false,
-          message: 'Hanya pembelian berstatus ORDERED yang dapat diubah'
-        },
-        { status: 409 }
-      )
-    }
-
-    // Field yang boleh diubah.
-    const allowedFields = [
-      'supplier_id',
-      'purchase_date',
-      'discount',
-      'tax',
-      'notes',
-      'items',
-      'status'
-    ]
-
-    const unknownFields = Object.keys(body).filter(
-      key => !allowedFields.includes(key)
-    )
-
-    if (unknownFields.length > 0) {
-      await client.query('ROLLBACK')
-
-      return NextResponse.json(
-        {
-          success: false,
-          message: `Field tidak dikenali: ${unknownFields.join(', ')}`
-        },
-        { status: 400 }
-      )
-    }
-
-    // Ambil data lama sebelum perubahan.
-    const oldData = await getPurchaseSnapshot(client, id)
-
-    const supplierId = body.supplier_id ?? current.supplier_id
-
-    if (!isValidUUID(supplierId)) {
-      await client.query('ROLLBACK')
-
-      return NextResponse.json(
-        {
-          success: false,
-          message: 'ID supplier tidak valid'
-        },
-        { status: 400 }
-      )
-    }
-
-    const purchaseDate =
-      body.purchase_date ?? current.purchase_date
-
-    const discount = Number(
-      body.discount ?? current.discount
-    )
-
-    const tax = Number(
-      body.tax ?? current.tax
-    )
-
-    const notes = Object.hasOwn(body, 'notes')
-      ? body.notes
-      : current.notes
-
-    if (
-      !Number.isFinite(discount) ||
-      !Number.isFinite(tax) ||
-      discount < 0 ||
-      tax < 0
-    ) {
-      await client.query('ROLLBACK')
-
-      return NextResponse.json(
-        {
-          success: false,
-          message: 'Diskon atau pajak tidak valid'
-        },
-        { status: 400 }
-      )
-    }
-
-    if (
-      body.notes !== undefined &&
-      body.notes !== null &&
-      typeof body.notes !== 'string'
-    ) {
-      await client.query('ROLLBACK')
-
-      return NextResponse.json(
-        {
-          success: false,
-          message: 'Notes harus berupa teks'
-        },
-        { status: 400 }
-      )
-    }
-
-    if (
-      body.purchase_date &&
-      !isValidDate(body.purchase_date)
-    ) {
-      await client.query('ROLLBACK')
-
-      return NextResponse.json(
-        {
-          success: false,
-          message: 'Format tanggal harus YYYY-MM-DD'
-        },
-        { status: 400 }
-      )
-    }
-
-    // Periksa supplier.
-    const supplierResult = await client.query(
-      `SELECT id
-       FROM suppliers
-       WHERE id = $1
-         AND is_active = TRUE
-       FOR SHARE`,
-      [supplierId]
-    )
-
-    if (supplierResult.rowCount === 0) {
-      await client.query('ROLLBACK')
-
-      return NextResponse.json(
-        {
-          success: false,
-          message: 'Supplier tidak ditemukan atau tidak aktif'
-        },
-        { status: 404 }
-      )
-    }
-
-    // Jika items dikirim, ganti seluruh detail item.
-    if (Object.hasOwn(body, 'items')) {
-      if (
-        !Array.isArray(body.items) ||
-        body.items.length === 0
-      ) {
-        await client.query('ROLLBACK')
-
-        return NextResponse.json(
-          {
-            success: false,
-            message: 'Minimal satu produk harus diisi'
-          },
-          { status: 400 }
-        )
+      if (!name || !email || !role) {
+        return fail("Nama, email, dan role wajib diisi.", 400);
       }
 
-      if (body.items.length > 100) {
-        await client.query('ROLLBACK')
+      const invalid =
+        validateProfile({ name, email, role }) ||
+        (body.password !== undefined
+          ? validatePassword(body.password, "Password baru")
+          : null);
+      if (invalid) return fail(invalid, 400);
 
-        return NextResponse.json(
-          {
-            success: false,
-            message: 'Maksimal 100 produk per pembelian'
-          },
-          { status: 400 }
-        )
+      // Hash di luar transaksi agar kunci tidak ditahan selama proses bcrypt.
+      if (body.password !== undefined) {
+        passwordHash = await bcrypt.hash(body.password, 12);
+      }
+    }
+
+    client = await pool.connect();
+    const target = await beginAndLockTarget(client, id);
+    transactionStarted = true;
+
+    if (!target) {
+      await client.query("ROLLBACK");
+      transactionStarted = false;
+      return fail("Pengguna tidak ditemukan.", 404);
+    }
+
+    let updated;
+    let message;
+
+    if (isStatusChange) {
+      const outcome = await applyStatusChange(client, {
+        target,
+        isActive: body.is_active,
+        auth,
+        request,
+      });
+
+      if (outcome.response) {
+        await client.query("ROLLBACK");
+        transactionStarted = false;
+        return outcome.response;
       }
 
-      const productIds = body.items.map(
-        item => item.product_id
-      )
+      updated = outcome.updated;
+      message = outcome.message;
+    } else {
+      const roleChanged = target.role !== role;
 
-      if (productIds.some(
-        productId => !isValidUUID(productId)
-      )) {
-        await client.query('ROLLBACK')
-
-        return NextResponse.json(
-          {
-            success: false,
-            message: 'ID produk tidak valid'
-          },
-          { status: 400 }
-        )
+      if (roleChanged && target.id === auth.session.id) {
+        await client.query("ROLLBACK");
+        transactionStarted = false;
+        return fail("Kamu tidak dapat mengubah role akun sendiri.", 403);
       }
 
       if (
-        new Set(productIds).size !== productIds.length
+        roleChanged &&
+        target.is_active &&
+        target.role === "ADMIN" &&
+        (await countActiveAdmins(client)) <= 1
       ) {
-        await client.query('ROLLBACK')
-
-        return NextResponse.json(
-          {
-            success: false,
-            message: 'Produk tidak valid atau duplikat'
-          },
-          { status: 400 }
-        )
+        await client.query("ROLLBACK");
+        transactionStarted = false;
+        return fail(
+          "Role admin terakhir tidak dapat diubah. Aktifkan admin lain terlebih dahulu.",
+          409
+        );
       }
 
-      for (const item of body.items) {
-        const quantity = Number(item.quantity)
-        const unitCost = Number(item.unit_cost)
+      // Ganti password atau role membatalkan sesi lama agar hak akses lama tidak tersisa.
+      const revokeSessions = passwordHash !== null || roleChanged;
 
-        if (
-          !Number.isInteger(quantity) ||
-          quantity <= 0 ||
-          !Number.isFinite(unitCost) ||
-          unitCost < 0
-        ) {
-          await client.query('ROLLBACK')
+      const result = await client.query(
+        `UPDATE users
+         SET name = $1,
+             email = $2,
+             role = $3,
+             password_hash = COALESCE($4, password_hash),
+             token_version = token_version + CASE WHEN $6::boolean THEN 1 ELSE 0 END,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = $5
+         RETURNING ${USER_COLUMNS}`,
+        [name, email, role, passwordHash, id, revokeSessions]
+      );
+      updated = result.rows[0];
+      message = "Pengguna berhasil diperbarui.";
 
-          return NextResponse.json(
-            {
-              success: false,
-              message: 'Jumlah atau harga beli tidak valid'
-            },
-            { status: 400 }
-          )
-        }
-      }
-
-      // Pastikan seluruh produk masih aktif.
-      const productsResult = await client.query(
-        `SELECT id
-         FROM products
-         WHERE id = ANY($1::uuid[])
-           AND is_active = TRUE
-         FOR SHARE`,
-        [productIds]
-      )
-
-      if (productsResult.rowCount !== productIds.length) {
-        await client.query('ROLLBACK')
-
-        return NextResponse.json(
-          {
-            success: false,
-            message: 'Ada produk yang tidak ditemukan atau tidak aktif'
-          },
-          { status: 400 }
-        )
-      }
-
-      // Hapus detail lama.
-      await client.query(
-        `DELETE FROM purchase_items
-         WHERE purchase_id = $1`,
-        [id]
-      )
-
-      // Masukkan detail baru.
-      for (const item of body.items) {
-        await client.query(
-          `INSERT INTO purchase_items (
-              purchase_id,
-              product_id,
-              quantity,
-              unit_cost,
-              subtotal
-           )
-           VALUES (
-              $1,
-              $2,
-              $3::INTEGER,
-              $4::NUMERIC,
-              $3::INTEGER * $4::NUMERIC
-           )`,
-          [
-            id,
-            item.product_id,
-            Number(item.quantity),
-            Number(item.unit_cost)
-          ]
-        )
-      }
+      // Password dan password_hash tidak dicatat.
+      await writeAuditLog(client, {
+        userId: auth.session.id,
+        action: "UPDATE",
+        tableName: "users",
+        recordId: id,
+        oldData: target,
+        newData: updated,
+        request,
+      });
     }
 
-    const newStatus = body.status ?? current.status
+    await client.query("COMMIT");
+    transactionStarted = false;
 
-    if (!['ORDERED', 'CANCELLED'].includes(newStatus)) {
-      await client.query('ROLLBACK')
-
-      return NextResponse.json(
-        {
-          success: false,
-          message: 'Status pembelian tidak valid'
-        },
-        { status: 400 }
-      )
-    }
-
-    // Perbarui header pembelian.
-    const updatedResult = await client.query(
-      `UPDATE purchases
-       SET
-          supplier_id = $2,
-          purchase_date = $3,
-          discount = $4,
-          tax = $5,
-          notes = $6,
-          status = $7,
-          subtotal = (
-            SELECT COALESCE(SUM(subtotal), 0)
-            FROM purchase_items
-            WHERE purchase_id = $1
-          ),
-          total = (
-            SELECT COALESCE(SUM(subtotal), 0)
-            FROM purchase_items
-            WHERE purchase_id = $1
-          ) - $4 + $5,
-          updated_at = CURRENT_TIMESTAMP
-       WHERE id = $1
-       RETURNING *`,
-      [
-        id,
-        supplierId,
-        purchaseDate,
-        discount,
-        tax,
-        notes,
-        newStatus
-      ]
-    )
-
-    // Ambil data baru setelah perubahan.
-    const newData = await getPurchaseSnapshot(client, id)
-
-    // Status CANCELLED dicatat sebagai CANCEL.
-    const auditAction =
-      newStatus === 'CANCELLED' ? 'CANCEL' : 'UPDATE'
-
-    await writeAuditLog(client, {
-      userId: auth.session.id,
-      action: auditAction,
-      tableName: 'purchases',
-      recordId: id,
-      oldData,
-      newData,
-      request
-    })
-
-    await client.query('COMMIT')
-
-    return NextResponse.json({
-      success: true,
-      message: newStatus === 'CANCELLED'
-        ? 'Pembelian berhasil dibatalkan'
-        : 'Pembelian berhasil diperbarui',
-      data: updatedResult.rows[0]
-    })
+    return Response.json({ success: true, message, data: updated });
   } catch (error) {
-    if (client) {
-      await client.query('ROLLBACK').catch(() => {})
+    if (transactionStarted) {
+      await client.query("ROLLBACK").catch(() => {});
     }
 
-    console.error('PATCH purchase error:', error)
+    if (error.code === "23505") return fail("Email sudah digunakan.", 409);
 
-    if (error.code === '22P02') {
-      return NextResponse.json(
-        {
-          success: false,
-          message: 'Format ID tidak valid'
-        },
-        { status: 400 }
-      )
-    }
-
-    if (error.code === '23505') {
-      return NextResponse.json(
-        {
-          success: false,
-          message: 'Data pembelian bertentangan dengan data yang sudah ada'
-        },
-        { status: 409 }
-      )
-    }
-
-    return NextResponse.json(
-      {
-        success: false,
-        message: 'Gagal memperbarui pembelian'
-      },
-      { status: 500 }
-    )
+    console.error("PATCH /api/users/[id]:", error);
+    return fail("Gagal memperbarui pengguna.", 500);
   } finally {
-    client?.release()
+    client?.release();
   }
 }
 
-// Membatalkan order pembelian
+// DELETE /api/users/:id -> menonaktifkan pengguna (tidak menghapus data)
 export async function DELETE(request, { params }) {
-  let client
+  const auth = await requireAdmin();
+  if (auth.error) return auth.error;
+
+  let client;
+  let transactionStarted = false;
 
   try {
-    const auth = await requireAdmin()
-    if (auth.error) return auth.error
+    const { id } = await params;
+    if (!isValidUUID(id)) return fail("ID pengguna tidak valid.", 400);
 
-    const { id } = await params
+    client = await pool.connect();
+    const target = await beginAndLockTarget(client, id);
+    transactionStarted = true;
 
-    if (!UUID_REGEX.test(id)) {
-      return NextResponse.json(
-        {
-          success: false,
-          message: 'ID pembelian tidak valid'
-        },
-        { status: 400 }
-      )
+    if (!target) {
+      await client.query("ROLLBACK");
+      transactionStarted = false;
+      return fail("Pengguna tidak ditemukan.", 404);
     }
 
-    client = await pool.connect()
-    await client.query('BEGIN')
+    const outcome = await applyStatusChange(client, {
+      target,
+      isActive: false,
+      auth,
+      request,
+    });
 
-    // Kunci pembelian.
-    const currentResult = await client.query(
-      `SELECT *
-       FROM purchases
-       WHERE id = $1
-       FOR UPDATE`,
-      [id]
-    )
-
-    if (currentResult.rowCount === 0) {
-      await client.query('ROLLBACK')
-
-      return NextResponse.json(
-        {
-          success: false,
-          message: 'Pembelian tidak ditemukan'
-        },
-        { status: 404 }
-      )
+    if (outcome.response) {
+      await client.query("ROLLBACK");
+      transactionStarted = false;
+      return outcome.response;
     }
 
-    const current = currentResult.rows[0]
+    await client.query("COMMIT");
+    transactionStarted = false;
 
-    if (current.status !== 'ORDERED') {
-      await client.query('ROLLBACK')
-
-      return NextResponse.json(
-        {
-          success: false,
-          message: 'Hanya pembelian berstatus ORDERED yang dapat dibatalkan'
-        },
-        { status: 409 }
-      )
-    }
-
-    // Simpan kondisi sebelum pembatalan.
-    const oldData = await getPurchaseSnapshot(client, id)
-
-    const updatedResult = await client.query(
-      `UPDATE purchases
-       SET
-          status = 'CANCELLED',
-          updated_at = CURRENT_TIMESTAMP
-       WHERE id = $1
-       RETURNING *`,
-      [id]
-    )
-
-    // Ambil kondisi sesudah pembatalan.
-    const newData = await getPurchaseSnapshot(client, id)
-
-    await writeAuditLog(client, {
-      userId: auth.session.id,
-      action: 'CANCEL',
-      tableName: 'purchases',
-      recordId: id,
-      oldData,
-      newData,
-      request
-    })
-
-    await client.query('COMMIT')
-
-    return NextResponse.json({
+    return Response.json({
       success: true,
-      message: 'Pembelian berhasil dibatalkan',
-      data: updatedResult.rows[0]
-    })
+      message: outcome.message,
+      data: outcome.updated,
+    });
   } catch (error) {
-    if (client) {
-      await client.query('ROLLBACK').catch(() => {})
+    if (transactionStarted) {
+      await client.query("ROLLBACK").catch(() => {});
     }
 
-    console.error('DELETE purchase error:', error)
-
-    return NextResponse.json(
-      {
-        success: false,
-        message: 'Gagal membatalkan pembelian'
-      },
-      { status: 500 }
-    )
+    console.error("DELETE /api/users/[id]:", error);
+    return fail("Gagal menonaktifkan pengguna.", 500);
   } finally {
-    client?.release()
+    client?.release();
   }
 }
