@@ -396,6 +396,24 @@ export async function POST(request) {
 
     const receipt = receiptResult.rows[0];
 
+    // Kunci semua produk sekaligus dalam urutan ID yang sama dengan route stok lain
+    // (pengeluaran, opname, penjualan) agar dua transaksi bersamaan tidak saling
+    // menunggu secara melingkar (deadlock).
+    const productIds = [
+      ...new Set(
+        items.map((item) => purchaseItems.get(item.purchase_item_id).product_id)
+      ),
+    ];
+
+    await client.query(
+      `SELECT id
+       FROM products
+       WHERE id = ANY($1::uuid[])
+       ORDER BY id
+       FOR UPDATE`,
+      [productIds]
+    );
+
     // Proses penerimaan dan penambahan stok.
     for (const item of items) {
       const orderedItem = purchaseItems.get(item.purchase_item_id);

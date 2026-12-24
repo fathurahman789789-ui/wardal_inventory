@@ -1,4 +1,3 @@
-// Helper validasi input API agar format data konsisten di seluruh endpoint.
 export const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 
 export function isValidUUID(value) {
@@ -30,5 +29,56 @@ export function validateDateRange(startDate, endDate) {
   if (startDate && !isValidDate(startDate)) return 'Tanggal awal tidak valid. Gunakan YYYY-MM-DD.'
   if (endDate && !isValidDate(endDate)) return 'Tanggal akhir tidak valid. Gunakan YYYY-MM-DD.'
   if (startDate && endDate && startDate > endDate) return 'Tanggal awal tidak boleh melebihi tanggal akhir.'
+  return null
+}
+
+// ---------------------------------------------------------------
+// Request dan response
+// ---------------------------------------------------------------
+
+export function fail(message, status) {
+  return Response.json({ success: false, message }, { status })
+}
+
+// Mengembalikan objek biasa, atau null jika JSON rusak / bukan objek.
+export async function readJsonObject(request) {
+  try {
+    const body = await request.json()
+    return body && typeof body === 'object' && !Array.isArray(body) ? body : null
+  } catch {
+    return null
+  }
+}
+
+// Agar % dan _ pada pencarian ILIKE diperlakukan sebagai teks biasa.
+export function escapeLike(value) {
+  return value.replace(/[\\%_]/g, (char) => `\\${char}`)
+}
+
+// ---------------------------------------------------------------
+// Pengguna
+// ---------------------------------------------------------------
+
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+
+export const ROLES = ['ADMIN', 'STAFF']
+export const MIN_PASSWORD_LENGTH = 12
+// bcrypt hanya membaca 72 byte pertama, sisanya terpotong tanpa peringatan.
+export const MAX_PASSWORD_BYTES = 72
+
+export function validateProfile({ name, email, role }) {
+  if (name.length > 100 || email.length > 150) return 'Panjang nama atau email melebihi batas'
+  if (!EMAIL_PATTERN.test(email)) return 'Format email tidak valid'
+  if (!ROLES.includes(role)) return 'Role harus ADMIN atau STAFF'
+  return null
+}
+
+export function validatePassword(password, label = 'Password') {
+  if (typeof password !== 'string' || password.length < MIN_PASSWORD_LENGTH) {
+    return `${label} minimal ${MIN_PASSWORD_LENGTH} karakter`
+  }
+  if (Buffer.byteLength(password, 'utf8') > MAX_PASSWORD_BYTES) {
+    return `${label} maksimal ${MAX_PASSWORD_BYTES} byte (sekitar 72 karakter biasa)`
+  }
   return null
 }

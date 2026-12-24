@@ -1,26 +1,35 @@
+import { NextResponse } from 'next/server'
 import pool from '@/lib/db'
 import { requireAdmin } from '@/lib/auth'
 import { writeAuditLog } from '@/lib/audit-logs'
 
 export const runtime = 'nodejs'
 
-const isValidUUID = (id) => {
-  return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id)
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+
+function parseNumber(value, defaultValue = null) {
+  if (value === undefined || value === null || value === '') {
+    return defaultValue
+  }
+
+  const number = Number(value)
+  return Number.isFinite(number) ? number : null
 }
 
-// PATCH: Memperbarui produk
+// PATCH: Memperbarui informasi produk
 export async function PATCH(request, { params }) {
   const auth = await requireAdmin()
   if (auth.error) return auth.error
 
-  const client = await pool.connect()
+  let client
   let transactionStarted = false
 
   try {
     const { id } = await params
 
-    if (!isValidUUID(id)) {
-      return Response.json(
+    if (!UUID_REGEX.test(id)) {
+      return NextResponse.json(
         { success: false, message: 'ID produk tidak valid' },
         { status: 400 }
       )
@@ -28,73 +37,51 @@ export async function PATCH(request, { params }) {
 
     const body = await request.json()
 
-    const sku = typeof body.sku === 'string' ? body.sku.trim() : ''
-    const name = typeof body.name === 'string' ? body.name.trim() : ''
-    const categoryId = body.category_id
-    const unit = typeof body.unit === 'string' ? body.unit.trim() : ''
-
-    const purchasePrice = body.purchase_price
-    const sellingPrice = body.selling_price
-
     if (Object.hasOwn(body, 'stock_quantity')) {
-      return Response.json(
+      return NextResponse.json(
         {
           success: false,
-          message: 'Stok tidak dapat diubah melalui produk. Gunakan penerimaan, pengeluaran, atau stock opname.',
+          message: 'Stok tidak dapat diubah melalui produk. Gunakan modul pengelolaan stok.',
         },
         { status: 400 }
       )
     }
 
-    const minimumStock = body.minimum_stock
+    const allowedFields = [
+      'sku',
+      'name',
+      'category_id',
+      'purchase_price',
+      'selling_price',
+      'minimum_stock',
+      'unit',
+    ]
 
-    if (!sku || !name || !categoryId || !unit) {
-      return Response.json(
+    const unknownFields = Object.keys(body).filter(
+      key => !allowedFields.includes(key)
+    )
+
+    if (unknownFields.length > 0) {
+      return NextResponse.json(
         {
           success: false,
-          message: 'SKU, nama, kategori, dan satuan wajib diisi',
+          message: `Field tidak dikenali: ${unknownFields.join(', ')}`,
         },
         { status: 400 }
       )
     }
 
-    if (sku.length > 50 || name.length > 150 || unit.length > 30) {
-      return Response.json(
-        { success: false, message: 'Panjang data melebihi batas kolom' },
+    if (Object.keys(body).length === 0) {
+      return NextResponse.json(
+        { success: false, message: 'Tidak ada data yang diperbarui' },
         { status: 400 }
       )
     }
 
-    if (!isValidUUID(categoryId)) {
-      return Response.json(
-        { success: false, message: 'ID kategori tidak valid' },
-        { status: 400 }
-      )
-    }
-
-    if (
-      ![purchasePrice, sellingPrice].every(
-        (value) =>
-          typeof value === 'number' &&
-          Number.isFinite(value) &&
-          value >= 0
-      ) ||
-      !Number.isInteger(minimumStock) ||
-      minimumStock < 0
-    ) {
-      return Response.json(
-        {
-          success: false,
-          message: 'Harga dan stok harus berupa angka yang valid dan tidak negatif',
-        },
-        { status: 400 }
-      )
-    }
-
+    client = await pool.connect()
     await client.query('BEGIN')
     transactionStarted = true
 
-    // Ambil data lama dan kunci baris produk
     const oldResult = await client.query(
       `SELECT *
        FROM products
@@ -107,7 +94,7 @@ export async function PATCH(request, { params }) {
       await client.query('ROLLBACK')
       transactionStarted = false
 
-      return Response.json(
+      return NextResponse.json(
         { success: false, message: 'Produk tidak ditemukan' },
         { status: 404 }
       )
@@ -115,7 +102,96 @@ export async function PATCH(request, { params }) {
 
     const oldProduct = oldResult.rows[0]
 
-    // Pastikan kategori tujuan masih aktif
+    const sku = Object.hasOwn(body, 'sku')
+      ? typeof body.sku === 'string'
+        ? body.sku.trim().toUpperCase()
+        : ''
+      : oldProduct.sku
+
+    const name = Object.hasOwn(body, 'name')
+      ? typeof body.name === 'string'
+        ? body.name.trim()
+        : ''
+      : oldProduct.name
+
+    const categoryId = body.category_id ?? oldProduct.category_id
+
+    const unit = Object.hasOwn(body, 'unit')
+      ? typeof body.unit === 'string'
+        ? body.unit.trim().toUpperCase()
+        : ''
+      : oldProduct.unit
+
+    const purchasePrice = Object.hasOwn(body, 'purchase_price')
+      ? parseNumber(body.purchase_price)
+      : Number(oldProduct.purchase_price)
+
+    const sellingPrice = Object.hasOwn(body, 'selling_price')
+      ? parseNumber(body.selling_price)
+      : Number(oldProduct.selling_price)
+
+    const minimumStock = Object.hasOwn(body, 'minimum_stock')
+      ? parseNumber(body.minimum_stock)
+      : Number(oldProduct.minimum_stock)
+
+    if (!sku || !name || !categoryId || !unit) {
+      await client.query('ROLLBACK')
+      transactionStarted = false
+
+      return NextResponse.json(
+        {
+          success: false,
+          message: 'SKU, nama, kategori, dan satuan wajib diisi',
+        },
+        { status: 400 }
+      )
+    }
+
+    if (
+      sku.length > 80 ||
+      name.length > 180 ||
+      unit.length > 30
+    ) {
+      await client.query('ROLLBACK')
+      transactionStarted = false
+
+      return NextResponse.json(
+        { success: false, message: 'Panjang data melebihi batas kolom' },
+        { status: 400 }
+      )
+    }
+
+    if (!UUID_REGEX.test(categoryId)) {
+      await client.query('ROLLBACK')
+      transactionStarted = false
+
+      return NextResponse.json(
+        { success: false, message: 'ID kategori tidak valid' },
+        { status: 400 }
+      )
+    }
+
+    if (
+      purchasePrice === null ||
+      sellingPrice === null ||
+      minimumStock === null ||
+      purchasePrice < 0 ||
+      sellingPrice < 0 ||
+      !Number.isSafeInteger(minimumStock) ||
+      minimumStock < 0
+    ) {
+      await client.query('ROLLBACK')
+      transactionStarted = false
+
+      return NextResponse.json(
+        {
+          success: false,
+          message: 'Harga dan minimum stok harus berupa angka valid dan tidak negatif',
+        },
+        { status: 400 }
+      )
+    }
+
     const categoryResult = await client.query(
       `SELECT id
        FROM categories
@@ -128,7 +204,7 @@ export async function PATCH(request, { params }) {
       await client.query('ROLLBACK')
       transactionStarted = false
 
-      return Response.json(
+      return NextResponse.json(
         {
           success: false,
           message: 'Kategori tidak ditemukan atau tidak aktif',
@@ -176,22 +252,18 @@ export async function PATCH(request, { params }) {
     await client.query('COMMIT')
     transactionStarted = false
 
-    return Response.json({
+    return NextResponse.json({
       success: true,
       message: 'Produk berhasil diperbarui',
       data: newProduct,
     })
   } catch (error) {
     if (transactionStarted) {
-      try {
-        await client.query('ROLLBACK')
-      } catch (rollbackError) {
-        console.error('PATCH products rollback:', rollbackError)
-      }
+      await client.query('ROLLBACK').catch(() => {})
     }
 
     if (error.code === '23505') {
-      return Response.json(
+      return NextResponse.json(
         { success: false, message: 'SKU produk sudah digunakan' },
         { status: 409 }
       )
@@ -199,12 +271,12 @@ export async function PATCH(request, { params }) {
 
     console.error('PATCH products:', error)
 
-    return Response.json(
+    return NextResponse.json(
       { success: false, message: 'Gagal memperbarui produk' },
       { status: 500 }
     )
   } finally {
-    client.release()
+    client?.release()
   }
 }
 
@@ -213,19 +285,20 @@ export async function DELETE(request, { params }) {
   const auth = await requireAdmin()
   if (auth.error) return auth.error
 
-  const client = await pool.connect()
+  let client
   let transactionStarted = false
 
   try {
     const { id } = await params
 
-    if (!isValidUUID(id)) {
-      return Response.json(
+    if (!UUID_REGEX.test(id)) {
+      return NextResponse.json(
         { success: false, message: 'ID produk tidak valid' },
         { status: 400 }
       )
     }
 
+    client = await pool.connect()
     await client.query('BEGIN')
     transactionStarted = true
 
@@ -241,7 +314,7 @@ export async function DELETE(request, { params }) {
       await client.query('ROLLBACK')
       transactionStarted = false
 
-      return Response.json(
+      return NextResponse.json(
         { success: false, message: 'Produk tidak ditemukan' },
         { status: 404 }
       )
@@ -273,26 +346,22 @@ export async function DELETE(request, { params }) {
     await client.query('COMMIT')
     transactionStarted = false
 
-    return Response.json({
+    return NextResponse.json({
       success: true,
       message: 'Produk berhasil dinonaktifkan',
     })
   } catch (error) {
     if (transactionStarted) {
-      try {
-        await client.query('ROLLBACK')
-      } catch (rollbackError) {
-        console.error('DELETE products rollback:', rollbackError)
-      }
+      await client.query('ROLLBACK').catch(() => {})
     }
 
     console.error('DELETE products:', error)
 
-    return Response.json(
+    return NextResponse.json(
       { success: false, message: 'Gagal menonaktifkan produk' },
       { status: 500 }
     )
   } finally {
-    client.release()
+    client?.release()
   }
 }
