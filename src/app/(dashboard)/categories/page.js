@@ -1,7 +1,6 @@
-
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 const initialForm = {
   name: "",
@@ -10,92 +9,160 @@ const initialForm = {
 
 export default function CategoriesPage() {
   const [categories, setCategories] = useState([]);
-  const [categoryStatus, setCategoryStatus] = useState("all");
-  const [search, setSearch] = useState("");
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [processing, setProcessing] = useState(false);
 
-  const [error, setError] = useState("");
-  const [success, setSuccess] = useState("");
+  const [search, setSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState("active");
+
+  const [page, setPage] = useState(1);
+  const [pagination, setPagination] = useState({
+    page: 1,
+    limit: 10,
+    total: 0,
+    totalPages: 1,
+  });
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editingCategory, setEditingCategory] = useState(null);
   const [form, setForm] = useState(initialForm);
 
-  const [statusModal, setStatusModal] = useState({
-    open: false,
-    category: null,
-    action: null,
+  const [confirmCategory, setConfirmCategory] = useState(null);
+
+  const [notification, setNotification] = useState({
+    type: "",
+    message: "",
   });
 
-  // Mengambil seluruh kategori
+  const [formAlert, setFormAlert] = useState({
+    open: false,
+    title: "Periksa Kembali",
+    message: "",
+  });
+
+  // Menampilkan alert modal.
+  const showFormAlert = (
+    message,
+    title = "Periksa Kembali"
+  ) => {
+    setFormAlert({
+      open: true,
+      title,
+      message,
+    });
+  };
+
+  const closeFormAlert = () => {
+    setFormAlert({
+      open: false,
+      title: "Periksa Kembali",
+      message: "",
+    });
+  };
+
+  // Notifikasi berhasil.
+  const showNotification = (type, message) => {
+    setNotification({
+      type,
+      message,
+    });
+
+    setTimeout(() => {
+      setNotification({
+        type: "",
+        message: "",
+      });
+    }, 3000);
+  };
+
+  // Mengambil data kategori.
   const fetchCategories = useCallback(async () => {
     try {
       setLoading(true);
-      setError("");
 
-      const response = await fetch("/api/categories?status=all");
+      const params = new URLSearchParams({
+        page: String(page),
+        limit: "10",
+        status: statusFilter,
+      });
+
+      if (search.trim()) {
+        params.set("search", search.trim());
+      }
+
+      const response = await fetch(
+        `/api/categories?${params.toString()}`,
+        {
+          cache: "no-store",
+        }
+      );
+
       const result = await response.json();
 
-      if (!response.ok || result.success === false) {
+      if (!response.ok || !result.success) {
         throw new Error(
           result.message || "Gagal mengambil data kategori."
         );
       }
 
-      setCategories(Array.isArray(result.data) ? result.data : []);
-    } catch (err) {
-      setError(err.message || "Terjadi kesalahan saat mengambil kategori.");
+      setCategories(result.data || []);
+
+      setPagination(
+        result.pagination || {
+          page: 1,
+          limit: 10,
+          total: result.data?.length || 0,
+          totalPages: 1,
+        }
+      );
+    } catch (error) {
+      showNotification(
+        "error",
+        error.message || "Gagal mengambil data kategori."
+      );
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [page, search, statusFilter]);
 
   useEffect(() => {
     fetchCategories();
   }, [fetchCategories]);
 
-  // Statistik
-  const totalCategories = categories.length;
+  // Statistik kategori.
+  const statistics = {
+    total: pagination.total,
+    active: categories.filter(
+      (category) => category.is_active
+    ).length,
+    inactive: categories.filter(
+      (category) => !category.is_active
+    ).length,
+  };
 
-  const activeCategories = categories.filter(
-    (category) => category.is_active
-  ).length;
+  // Membuka form tambah.
+  const openAddModal = () => {
+    closeFormAlert();
 
-  const inactiveCategories = categories.filter(
-    (category) => !category.is_active
-  ).length;
-
-  // Filter kategori
-  const filteredCategories = useMemo(() => {
-    return categories.filter((category) => {
-      const matchesStatus =
-        categoryStatus === "all" ||
-        (categoryStatus === "active" && category.is_active) ||
-        (categoryStatus === "inactive" && !category.is_active);
-
-      const keyword = search.toLowerCase().trim();
-
-      const matchesSearch =
-        category.name.toLowerCase().includes(keyword) ||
-        (category.description || "").toLowerCase().includes(keyword);
-
-      return matchesStatus && matchesSearch;
-    });
-  }, [categories, categoryStatus, search]);
-
-  // Modal tambah kategori
-  function openCreateModal() {
     setEditingCategory(null);
     setForm(initialForm);
-    setError("");
-    setSuccess("");
     setModalOpen(true);
-  }
+  };
 
-  // Modal edit kategori
-  function openEditModal(category) {
+  // Membuka form edit.
+  const openEditModal = (category) => {
+    if (!category.is_active) {
+      showFormAlert(
+        "Kategori nonaktif tidak dapat diedit. Aktifkan kategori terlebih dahulu.",
+        "Kategori Tidak Aktif"
+      );
+      return;
+    }
+
+    closeFormAlert();
+
     setEditingCategory(category);
 
     setForm({
@@ -103,301 +170,337 @@ export default function CategoriesPage() {
       description: category.description || "",
     });
 
-    setError("");
-    setSuccess("");
     setModalOpen(true);
-  }
+  };
 
-  function closeModal() {
+  // Menutup form.
+  const closeModal = () => {
     if (saving) return;
+
+    closeFormAlert();
 
     setModalOpen(false);
     setEditingCategory(null);
     setForm(initialForm);
-    setError("");
-  }
+  };
 
-  function handleFormChange(event) {
+  // Mengubah input.
+  const handleChange = (event) => {
     const { name, value } = event.target;
 
     setForm((previous) => ({
       ...previous,
       [name]: value,
     }));
-  }
+  };
 
-  // Tambah dan edit kategori
-  async function handleSubmit(event) {
-    event.preventDefault();
-
+  // Validasi form.
+  const validateForm = () => {
     const name = form.name.trim();
     const description = form.description.trim();
 
     if (!name) {
-      setError("Nama kategori wajib diisi.");
-      return;
+      showFormAlert("Nama kategori wajib diisi.");
+      return false;
+    }
+
+    if (name.length < 2) {
+      showFormAlert(
+        "Nama kategori minimal terdiri dari 2 karakter."
+      );
+      return false;
     }
 
     if (name.length > 100) {
-      setError("Nama kategori maksimal 100 karakter.");
-      return;
+      showFormAlert(
+        "Nama kategori tidak boleh lebih dari 100 karakter."
+      );
+      return false;
     }
+
+    if (description.length > 1000) {
+      showFormAlert(
+        "Deskripsi kategori tidak boleh lebih dari 1000 karakter."
+      );
+      return false;
+    }
+
+    return true;
+  };
+
+  // Tambah dan edit kategori.
+  const handleSubmit = async (event) => {
+    event.preventDefault();
+
+    closeFormAlert();
+
+    if (!validateForm()) return;
+
+    const payload = {
+      name: form.name.trim(),
+      description: form.description.trim() || null,
+    };
 
     try {
       setSaving(true);
-      setError("");
-      setSuccess("");
 
-      const isEditing = Boolean(editingCategory);
+      const wasEditing = Boolean(editingCategory);
 
-      const response = await fetch(
-        isEditing
-          ? `/api/categories/${editingCategory.id}`
-          : "/api/categories",
-        {
-          method: isEditing ? "PATCH" : "POST",
-          headers: {
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            name,
-            description,
-          }),
-        }
-      );
+      const url = wasEditing
+        ? `/api/categories/${editingCategory.id}`
+        : "/api/categories";
+
+      const response = await fetch(url, {
+        method: wasEditing ? "PATCH" : "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(payload),
+      });
 
       const result = await response.json();
 
-      if (!response.ok || result.success === false) {
-        throw new Error(
-          result.message ||
-            (isEditing
-              ? "Gagal memperbarui kategori."
-              : "Gagal menambahkan kategori.")
+      if (!response.ok || !result.success) {
+        showFormAlert(
+          result.message || "Gagal menyimpan kategori.",
+          "Kategori Gagal Disimpan"
         );
+        return;
       }
 
       setModalOpen(false);
       setEditingCategory(null);
       setForm(initialForm);
 
-      setSuccess(
-        result.message ||
-          (isEditing
-            ? "Kategori berhasil diperbarui."
-            : "Kategori berhasil ditambahkan.")
+      showNotification(
+        "success",
+        wasEditing
+          ? "Kategori berhasil diperbarui."
+          : "Kategori berhasil ditambahkan."
       );
 
-      await fetchCategories();
-    } catch (err) {
-      setError(err.message || "Terjadi kesalahan.");
+      if (!wasEditing && page !== 1) {
+        setPage(1);
+      } else {
+        await fetchCategories();
+      }
+    } catch (error) {
+      showFormAlert(
+        error.message || "Terjadi kesalahan saat menyimpan kategori.",
+        "Terjadi Kesalahan"
+      );
     } finally {
       setSaving(false);
     }
-  }
+  };
 
-  // Membuka confirmation modal
-  function openStatusModal(category, action) {
-    setError("");
-    setStatusModal({
-      open: true,
-      category,
-      action,
-    });
-  }
+  // Menonaktifkan atau mengaktifkan kategori.
+  const handleStatusChange = async () => {
+    if (!confirmCategory || processing) return;
 
-  // Menutup confirmation modal
-  function closeStatusModal() {
-    if (saving) return;
-
-    setStatusModal({
-      open: false,
-      category: null,
-      action: null,
-    });
-  }
-
-  // Memproses aktivasi dan nonaktivasi
-  async function handleStatusChange() {
-    const { category, action } = statusModal;
-
-    if (!category || !action || saving) return;
+    const category = confirmCategory;
+    const activate = !category.is_active;
 
     try {
-      setSaving(true);
-      setError("");
-      setSuccess("");
-
-      const isActivating = action === "activate";
+      setProcessing(true);
 
       const response = await fetch(
         `/api/categories/${category.id}`,
         {
-          method: isActivating ? "PATCH" : "DELETE",
-          ...(isActivating && {
-            headers: {
-              "Content-Type": "application/json",
-            },
-            body: JSON.stringify({
-              is_active: true,
-            }),
-          }),
+          method: activate ? "PATCH" : "DELETE",
+          headers: activate
+            ? {
+                "Content-Type": "application/json",
+              }
+            : undefined,
+          body: activate
+            ? JSON.stringify({
+                is_active: true,
+              })
+            : undefined,
         }
       );
 
       const result = await response.json();
 
-      if (!response.ok || result.success === false) {
-        throw new Error(
-          result.message || "Gagal mengubah status kategori."
+      if (!response.ok || !result.success) {
+        setConfirmCategory(null);
+
+        showFormAlert(
+          result.message ||
+            `Gagal ${activate ? "mengaktifkan" : "menonaktifkan"} kategori.`,
+          "Status Kategori Gagal Diubah"
         );
+
+        return;
       }
 
-      setStatusModal({
-        open: false,
-        category: null,
-        action: null,
-      });
+      setConfirmCategory(null);
 
-      setSuccess(
-        isActivating
-          ? "Kategori berhasil diaktifkan kembali."
+      showNotification(
+        "success",
+        activate
+          ? "Kategori berhasil diaktifkan."
           : "Kategori berhasil dinonaktifkan."
       );
 
-      await fetchCategories();
-    } catch (err) {
-      setError(err.message || "Terjadi kesalahan.");
+      // Jika kategori terakhir di halaman dinonaktifkan,
+      // kembali ke halaman sebelumnya bila diperlukan.
+      if (
+        !activate &&
+        categories.length === 1 &&
+        page > 1
+      ) {
+        setPage((current) => current - 1);
+      } else {
+        await fetchCategories();
+      }
+    } catch (error) {
+      setConfirmCategory(null);
+
+      showFormAlert(
+        error.message || "Terjadi kesalahan saat mengubah status kategori.",
+        "Terjadi Kesalahan"
+      );
     } finally {
-      setSaving(false);
+      setProcessing(false);
     }
-  }
+  };
+
+  const handleSearchChange = (value) => {
+    setSearch(value);
+    setPage(1);
+  };
+
+  const handleFilterChange = (value) => {
+    setStatusFilter(value);
+    setPage(1);
+  };
+
+  const isLastPage =
+    page >= (pagination.totalPages || 1);
 
   return (
     <div className="space-y-6">
-      {/* HEADER */}
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+      {/* Header */}
+      <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
         <div>
           <h1 className="text-2xl font-bold text-gray-900">
             Categories
           </h1>
+
           <p className="mt-1 text-sm text-gray-500">
-            Kelola kategori produk pada inventaris Wardal.
+            Kelola kategori untuk mengelompokkan produk.
           </p>
         </div>
 
         <button
-          type="button"
-          onClick={openCreateModal}
-          className="inline-flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-blue-700"
+          onClick={openAddModal}
+          className="rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-blue-700 cursor-pointer"
         >
-          <span className="text-lg leading-none">+</span>
-          Tambah Kategori
+          + Tambah Kategori
         </button>
       </div>
 
-      {/* NOTIFICATION */}
-      {success && (
-        <div className="flex items-center justify-between rounded-lg border border-green-200 bg-green-50 px-4 py-3 text-sm text-green-700">
-          <span>{success}</span>
-          <button
-            type="button"
-            onClick={() => setSuccess("")}
-            className="ml-3 font-semibold"
-          >
-            ×
-          </button>
+      {/* Notification */}
+      {notification.message && (
+        <div
+          className={`rounded-lg border px-4 py-3 text-sm ${
+            notification.type === "success"
+              ? "border-green-200 bg-green-50 text-green-700"
+              : "border-red-200 bg-red-50 text-red-700"
+          }`}
+        >
+          {notification.message}
         </div>
       )}
 
-      {error && !modalOpen && (
-        <div className="flex items-center justify-between rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
-          <span>{error}</span>
-          <button
-            type="button"
-            onClick={() => setError("")}
-            className="ml-3 font-semibold"
-          >
-            ×
-          </button>
-        </div>
-      )}
-
-      {/* STATISTICS */}
+      {/* Statistics */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
         <StatCard
           title="Total Kategori"
-          value={totalCategories}
-          description="Seluruh kategori tersimpan"
+          value={statistics.total}
+          description="Jumlah seluruh kategori sesuai filter"
+          color="blue"
         />
 
         <StatCard
           title="Kategori Aktif"
-          value={activeCategories}
-          description="Dapat digunakan pada produk"
+          value={statistics.active}
+          description="Kategori aktif pada halaman ini"
+          color="green"
         />
 
         <StatCard
           title="Kategori Nonaktif"
-          value={inactiveCategories}
-          description="Tidak tersedia untuk produk baru"
+          value={statistics.inactive}
+          description="Kategori nonaktif pada halaman ini"
+          color="red"
         />
       </div>
 
-      {/* TABLE CONTAINER */}
-      <div className="overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm">
-        {/* TOOLBAR */}
+      {/* Category Table */}
+      <div className="overflow-hidden rounded-xl border border-gray-200 bg-white">
+        {/* Search and Filter */}
         <div className="flex flex-col gap-4 border-b border-gray-200 p-4 lg:flex-row lg:items-center lg:justify-between">
-          {/* FILTER */}
-          <div className="flex flex-wrap gap-2">
-            <StatusButton
-              active={categoryStatus === "all"}
-              onClick={() => setCategoryStatus("all")}
-            >
-              Semua ({totalCategories})
-            </StatusButton>
+          <div>
+            <h2 className="font-semibold text-gray-900">
+              Daftar Kategori
+            </h2>
 
-            <StatusButton
-              active={categoryStatus === "active"}
-              onClick={() => setCategoryStatus("active")}
-            >
-              Aktif ({activeCategories})
-            </StatusButton>
-
-            <StatusButton
-              active={categoryStatus === "inactive"}
-              onClick={() => setCategoryStatus("inactive")}
-            >
-              Nonaktif ({inactiveCategories})
-            </StatusButton>
+            <p className="mt-1 text-xs text-gray-500">
+              Menampilkan {categories.length} dari{" "}
+              {pagination.total} kategori
+            </p>
           </div>
 
-          {/* SEARCH */}
-          <div className="w-full lg:max-w-xs">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             <input
               type="text"
               value={search}
-              onChange={(event) => setSearch(event.target.value)}
-              placeholder="Cari kategori..."
-              className="w-full rounded-lg border border-gray-300 px-4 py-2.5 text-sm text-gray-700 outline-none transition placeholder:text-gray-400 focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+              onChange={(event) =>
+                handleSearchChange(event.target.value)
+              }
+              placeholder="Cari nama kategori..."
+              className="rounded-lg border border-gray-300 px-3 py-2 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
             />
+
+            <select
+              value={statusFilter}
+              onChange={(event) =>
+                handleFilterChange(event.target.value)
+              }
+              className="rounded-lg border border-gray-300 px-3 py-2 text-sm outline-none focus:border-blue-500 cursor-pointer"
+            >
+              <option value="active">Aktif</option>
+              <option value="inactive">Nonaktif</option>
+              <option value="all">Semua Status</option>
+            </select>
           </div>
         </div>
 
-        {/* TABLE */}
+        {/* Table */}
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[650px] text-left text-sm">
+          <table className="w-full min-w-[800px] text-left text-sm">
             <thead className="bg-gray-50 text-xs uppercase text-gray-500">
               <tr>
-                <th className="px-6 py-4 font-semibold">No.</th>
-                <th className="px-6 py-4 font-semibold">
+                <th className="px-5 py-4 font-semibold">
                   Nama Kategori
                 </th>
-                <th className="px-6 py-4 font-semibold">
+
+                <th className="px-5 py-4 font-semibold">
                   Deskripsi
                 </th>
-                <th className="px-6 py-4 font-semibold">Status</th>
-                <th className="px-6 py-4 text-right font-semibold">
+
+                <th className="px-5 py-4 font-semibold">
+                  Tanggal Dibuat
+                </th>
+
+                <th className="px-5 py-4 font-semibold">
+                  Status
+                </th>
+
+                <th className="px-5 py-4 text-right font-semibold">
                   Aksi
                 </th>
               </tr>
@@ -408,89 +511,92 @@ export default function CategoriesPage() {
                 <tr>
                   <td
                     colSpan="5"
-                    className="px-6 py-12 text-center text-gray-500"
+                    className="px-5 py-12 text-center text-gray-500"
                   >
                     Memuat data kategori...
                   </td>
                 </tr>
-              ) : filteredCategories.length === 0 ? (
+              ) : categories.length === 0 ? (
                 <tr>
                   <td
                     colSpan="5"
-                    className="px-6 py-12 text-center"
+                    className="px-5 py-12 text-center text-gray-500"
                   >
-                    <p className="font-medium text-gray-700">
-                      Kategori tidak ditemukan
-                    </p>
-                    <p className="mt-1 text-xs text-gray-500">
-                      Coba ubah pencarian atau filter kategori.
-                    </p>
+                    Tidak ada kategori ditemukan.
                   </td>
                 </tr>
               ) : (
-                filteredCategories.map((category, index) => (
+                categories.map((category) => (
                   <tr
                     key={category.id}
                     className="transition hover:bg-gray-50"
                   >
-                    <td className="px-6 py-4 text-gray-500">
-                      {index + 1}
-                    </td>
-
-                    <td className="px-6 py-4">
+                    <td className="px-5 py-4">
                       <p className="font-medium text-gray-900">
                         {category.name}
                       </p>
                     </td>
 
-                    <td className="px-6 py-4 text-gray-600">
-                      {category.description || (
-                        <span className="italic text-gray-400">
-                          Tidak ada deskripsi
-                        </span>
-                      )}
+                    <td className="max-w-sm px-5 py-4 text-gray-600">
+                      <p className="line-clamp-2">
+                        {category.description || "-"}
+                      </p>
                     </td>
 
-                    <td className="px-6 py-4">
+                    <td className="px-5 py-4 text-gray-600">
+                      {category.created_at
+                        ? new Date(
+                            category.created_at
+                          ).toLocaleDateString("id-ID", {
+                            day: "2-digit",
+                            month: "short",
+                            year: "numeric",
+                          })
+                        : "-"}
+                    </td>
+
+                    <td className="px-5 py-4">
                       <span
-                        className={`inline-flex rounded-full px-2.5 py-1 text-xs font-medium ${
+                        className={`rounded-full px-2.5 py-1 text-xs font-medium ${
                           category.is_active
                             ? "bg-green-100 text-green-700"
-                            : "bg-red-100 text-red-700"
+                            : "bg-gray-100 text-gray-600"
                         }`}
                       >
-                        {category.is_active ? "Aktif" : "Nonaktif"}
+                        {category.is_active
+                          ? "Aktif"
+                          : "Nonaktif"}
                       </span>
                     </td>
 
-                    {/* ACTION BUTTONS */}
-                    <td className="px-6 py-4">
-                      <div className="flex items-center justify-end gap-2">
-                        <button
-                          type="button"
-                          onClick={() => openEditModal(category)}
-                          className="rounded-md border border-gray-200 px-3 py-1.5 text-xs font-medium text-gray-700 transition hover:bg-gray-50"
-                        >
-                          Edit
-                        </button>
-
+                    <td className="px-5 py-4">
+                      <div className="flex justify-end gap-2">
                         {category.is_active ? (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              openStatusModal(category, "deactivate")
-                            }
-                            className="rounded-md border border-red-200 px-3 py-1.5 text-xs font-medium text-red-600 transition hover:bg-red-50"
-                          >
-                            Nonaktifkan
-                          </button>
+                          <>
+                            <button
+                              onClick={() =>
+                                openEditModal(category)
+                              }
+                              className="rounded-lg border border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-700 transition hover:bg-gray-100 cursor-pointer"
+                            >
+                              Edit
+                            </button>
+
+                            <button
+                              onClick={() =>
+                                setConfirmCategory(category)
+                              }
+                              className="rounded-lg bg-red-50 px-3 py-1.5 text-xs font-medium text-red-600 transition hover:bg-red-100 cursor-pointer"
+                            >
+                              Nonaktifkan
+                            </button>
+                          </>
                         ) : (
                           <button
-                            type="button"
                             onClick={() =>
-                              openStatusModal(category, "activate")
+                              setConfirmCategory(category)
                             }
-                            className="rounded-md border border-green-200 px-3 py-1.5 text-xs font-medium text-green-600 transition hover:bg-green-50"
+                            className="rounded-lg bg-green-50 px-3 py-1.5 text-xs font-medium text-green-700 transition hover:bg-green-100"
                           >
                             Aktifkan
                           </button>
@@ -504,33 +610,58 @@ export default function CategoriesPage() {
           </table>
         </div>
 
-        {/* FOOTER */}
-        {!loading && (
-          <div className="border-t border-gray-200 px-6 py-4">
-            <p className="text-xs text-gray-500">
-              Menampilkan {filteredCategories.length} dari{" "}
-              {categories.length} kategori.
-            </p>
+        {/* Pagination */}
+        <div className="flex flex-col gap-3 border-t border-gray-200 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
+          <p className="text-xs text-gray-500">
+            Halaman {pagination.page || page} dari{" "}
+            {pagination.totalPages || 1}
+          </p>
+
+          <div className="flex gap-2">
+            <button
+              onClick={() =>
+                setPage((current) =>
+                  Math.max(1, current - 1)
+                )
+              }
+              disabled={page <= 1 || loading}
+              className="rounded-lg border border-gray-300 px-3 py-2 text-xs font-medium text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
+            >
+              Sebelumnya
+            </button>
+
+            <button
+              onClick={() =>
+                setPage((current) =>
+                  Math.min(
+                    pagination.totalPages || 1,
+                    current + 1
+                  )
+                )
+              }
+              disabled={isLastPage || loading}
+              className="rounded-lg border border-gray-300 px-3 py-2 text-xs font-medium text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
+            >
+              Selanjutnya
+            </button>
           </div>
-        )}
+        </div>
       </div>
 
-      {/* CREATE / EDIT MODAL */}
+      {/* Add / Edit Modal */}
       {modalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/40 p-4">
-          <div className="w-full max-w-md rounded-xl bg-white p-6 shadow-xl">
-            <div className="mb-5 flex items-start justify-between">
+          <div className="my-8 w-full max-w-lg rounded-xl bg-white shadow-xl">
+            <div className="flex items-center justify-between border-b border-gray-200 px-6 py-4">
               <div>
-                <h2 className="text-lg font-bold text-gray-900">
+                <h2 className="text-lg font-semibold text-gray-900">
                   {editingCategory
                     ? "Edit Kategori"
                     : "Tambah Kategori"}
                 </h2>
 
-                <p className="mt-1 text-sm text-gray-500">
-                  {editingCategory
-                    ? "Perbarui informasi kategori."
-                    : "Masukkan informasi kategori baru."}
+                <p className="mt-1 text-xs text-gray-500">
+                  Lengkapi informasi kategori.
                 </p>
               </div>
 
@@ -538,73 +669,50 @@ export default function CategoriesPage() {
                 type="button"
                 onClick={closeModal}
                 disabled={saving}
-                className="text-2xl leading-none text-gray-400 hover:text-gray-700 disabled:opacity-50"
+                className="text-xl text-gray-400 hover:text-gray-700"
               >
-                ×
+                &times;
               </button>
             </div>
 
-            {error && (
-              <div className="mb-4 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
-                {error}
-              </div>
-            )}
-
-            <form onSubmit={handleSubmit} className="space-y-4">
-              <div>
-                <label
-                  htmlFor="category-name"
-                  className="mb-1.5 block text-sm font-medium text-gray-700"
-                >
-                  Nama Kategori <span className="text-red-500">*</span>
-                </label>
-
+            <form
+              onSubmit={handleSubmit}
+              className="space-y-5 p-6"
+            >
+              <FormField label="Nama Kategori" required>
                 <input
-                  id="category-name"
                   type="text"
                   name="name"
                   value={form.name}
-                  onChange={handleFormChange}
+                  onChange={handleChange}
                   maxLength={100}
                   placeholder="Contoh: Elektronik"
-                  required
-                  className="w-full rounded-lg border border-gray-300 px-3 py-2.5 text-sm outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                  className="form-input"
                 />
-              </div>
+              </FormField>
 
-              <div>
-                <label
-                  htmlFor="category-description"
-                  className="mb-1.5 block text-sm font-medium text-gray-700"
-                >
-                  Deskripsi
-                </label>
-
+              <FormField label="Deskripsi">
                 <textarea
-                  id="category-description"
                   name="description"
                   value={form.description}
-                  onChange={handleFormChange}
+                  onChange={handleChange}
+                  maxLength={1000}
                   rows={4}
-                  placeholder="Masukkan deskripsi kategori..."
-                  className="w-full resize-none rounded-lg border border-gray-300 px-3 py-2.5 text-sm outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                  placeholder="Masukkan deskripsi kategori (opsional)"
+                  className="form-input resize-none"
                 />
-              </div>
 
-              {!editingCategory && (
-                <p className="rounded-lg bg-blue-50 px-3 py-2 text-xs leading-5 text-blue-700">
-                  Jika nama kategori yang dimasukkan sudah pernah
-                  digunakan dan statusnya nonaktif, kategori lama
-                  akan diaktifkan kembali.
+                <p className="mt-1 text-right text-xs text-gray-400">
+                  {form.description.length}/1000 karakter
                 </p>
-              )}
+              </FormField>
 
               <div className="flex justify-end gap-3 border-t border-gray-100 pt-4">
                 <button
                   type="button"
                   onClick={closeModal}
                   disabled={saving}
-                  className="rounded-md border border-gray-200 px-4 py-2 text-sm font-medium text-gray-700 transition hover:bg-gray-50 disabled:opacity-50"
+                  className="rounded-lg border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50"
                 >
                   Batal
                 </button>
@@ -612,13 +720,11 @@ export default function CategoriesPage() {
                 <button
                   type="submit"
                   disabled={saving}
-                  className="rounded-md bg-blue-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+                  className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
                 >
                   {saving
                     ? "Menyimpan..."
-                    : editingCategory
-                      ? "Simpan Perubahan"
-                      : "Tambah Kategori"}
+                    : "Simpan Kategori"}
                 </button>
               </div>
             </form>
@@ -626,143 +732,171 @@ export default function CategoriesPage() {
         </div>
       )}
 
-      {/* STATUS CONFIRMATION MODAL */}
-      {statusModal.open && (
+      {/* Activation / Deactivation Confirmation */}
+      {confirmCategory && (
         <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/40 p-4">
           <div className="w-full max-w-md rounded-xl bg-white p-6 shadow-xl">
-            <div className="flex items-start gap-4">
-              {/* ICON */}
-              <div
-                className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-full ${
-                  statusModal.action === "activate"
-                    ? "bg-green-100 text-green-600"
-                    : "bg-red-100 text-red-600"
-                }`}
-              >
-                {statusModal.action === "activate" ? (
-                  <svg
-                    className="h-6 w-6"
-                    fill="none"
-                    viewBox="0 0 24 24"
-                    stroke="currentColor"
-                    strokeWidth={2}
-                  >
-                    <path
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      d="M5 12l4 4L19 6"
-                    />
-                  </svg>
-                ) : (
-                  <svg
-                    className="h-6 w-6"
-                    fill="none"
-                    viewBox="0 0 24 24"
-                    stroke="currentColor"
-                    strokeWidth={2}
-                  >
-                    <path
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      d="M6 18L18 6M6 6l12 12"
-                    />
-                  </svg>
-                )}
-              </div>
-
-              {/* CONTENT */}
-              <div className="flex-1">
-                <h2 className="text-lg font-bold text-gray-900">
-                  {statusModal.action === "activate"
-                    ? "Aktifkan Kategori?"
-                    : "Nonaktifkan Kategori?"}
-                </h2>
-
-                <p className="mt-2 text-sm leading-6 text-gray-500">
-                  {statusModal.action === "activate"
-                    ? "Kategori ini akan diaktifkan kembali dan dapat digunakan pada produk."
-                    : "Kategori ini akan dinonaktifkan dan tidak dapat dipilih untuk produk baru."}
-                </p>
-
-                <div className="mt-3 rounded-lg bg-gray-50 px-3 py-2.5">
-                  <p className="text-xs text-gray-500">
-                    Nama kategori
-                  </p>
-
-                  <p className="mt-1 text-sm font-semibold text-gray-900">
-                    {statusModal.category?.name}
-                  </p>
-                </div>
-              </div>
+            <div
+              className={`mb-4 flex h-12 w-12 items-center justify-center rounded-full ${
+                confirmCategory.is_active
+                  ? "bg-red-100 text-red-600"
+                  : "bg-green-100 text-green-600"
+              }`}
+            >
+              <span className="text-xl font-bold">!</span>
             </div>
 
-            {/* MODAL BUTTONS */}
+            <h2 className="text-lg font-semibold text-gray-900">
+              {confirmCategory.is_active
+                ? "Nonaktifkan Kategori?"
+                : "Aktifkan Kategori?"}
+            </h2>
+
+            <p className="mt-2 text-sm leading-6 text-gray-500">
+              {confirmCategory.is_active
+                ? "Apakah Anda yakin ingin menonaktifkan kategori"
+                : "Apakah Anda yakin ingin mengaktifkan kembali kategori"}{" "}
+              <strong className="text-gray-800">
+                {confirmCategory.name}
+              </strong>
+              ?
+            </p>
+
+            {confirmCategory.is_active && (
+              <p className="mt-2 text-xs leading-5 text-gray-500">
+                Kategori yang dinonaktifkan tidak dapat digunakan
+                untuk membuat produk baru sampai diaktifkan kembali.
+              </p>
+            )}
+
             <div className="mt-6 flex justify-end gap-3">
               <button
-                type="button"
-                onClick={closeStatusModal}
-                disabled={saving}
-                className="rounded-md border border-gray-200 px-4 py-2 text-sm font-medium text-gray-700 transition hover:bg-gray-50 disabled:opacity-50"
+                onClick={() => setConfirmCategory(null)}
+                disabled={processing}
+                className="rounded-lg border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50"
               >
                 Batal
               </button>
 
               <button
-                type="button"
                 onClick={handleStatusChange}
-                disabled={saving}
-                className={`rounded-md px-4 py-2 text-sm font-medium text-white transition disabled:cursor-not-allowed disabled:opacity-50 ${
-                  statusModal.action === "activate"
-                    ? "bg-green-600 hover:bg-green-700"
-                    : "bg-red-600 hover:bg-red-700"
+                disabled={processing}
+                className={`rounded-lg px-4 py-2 text-sm font-medium text-white disabled:opacity-60 ${
+                  confirmCategory.is_active
+                    ? "bg-red-600 hover:bg-red-700"
+                    : "bg-green-600 hover:bg-green-700"
                 }`}
               >
-                {saving
+                {processing
                   ? "Memproses..."
-                  : statusModal.action === "activate"
-                    ? "Ya, Aktifkan"
-                    : "Ya, Nonaktifkan"}
+                  : confirmCategory.is_active
+                    ? "Ya, Nonaktifkan"
+                    : "Ya, Aktifkan"}
               </button>
             </div>
           </div>
         </div>
       )}
+
+      {/* Form Alert Modal */}
+      {formAlert.open && (
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 p-4">
+          <div className="w-full max-w-md rounded-xl bg-white p-6 shadow-2xl">
+            <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-red-100 text-red-600">
+              <span className="text-2xl font-bold">!</span>
+            </div>
+
+            <h2 className="text-lg font-semibold text-gray-900">
+              {formAlert.title}
+            </h2>
+
+            <p className="mt-2 whitespace-pre-line text-sm leading-6 text-gray-600">
+              {formAlert.message}
+            </p>
+
+            <div className="mt-6 flex justify-end">
+              <button
+                type="button"
+                onClick={closeFormAlert}
+                className="rounded-lg bg-blue-600 px-5 py-2 text-sm font-medium text-white transition hover:bg-blue-700"
+              >
+                Mengerti
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <style jsx>{`
+        .form-input {
+          width: 100%;
+          border: 1px solid #d1d5db;
+          border-radius: 0.5rem;
+          padding: 0.625rem 0.75rem;
+          font-size: 0.875rem;
+          outline: none;
+          background: white;
+        }
+
+        .form-input:focus {
+          border-color: #3b82f6;
+          box-shadow: 0 0 0 2px #dbeafe;
+        }
+
+        .form-input:disabled {
+          cursor: not-allowed;
+          background: #f3f4f6;
+        }
+      `}</style>
     </div>
   );
 }
 
-// STAT CARD
-function StatCard({ title, value, description }) {
-  return (
-    <div className="rounded-xl border border-gray-200 bg-white p-5 shadow-sm">
-      <p className="text-sm font-medium text-gray-500">
-        {title}
-      </p>
+function StatCard({ title, value, description, color }) {
+  const colors = {
+    blue: "bg-blue-50 text-blue-600",
+    green: "bg-green-50 text-green-600",
+    red: "bg-red-50 text-red-600",
+  };
 
-      <p className="mt-2 text-2xl font-bold text-gray-900">
+  return (
+    <div className="rounded-xl border border-gray-200 bg-white p-5">
+      <div className="flex items-center justify-between gap-2">
+        <p className="text-sm font-medium text-gray-500">
+          {title}
+        </p>
+
+        <span
+          className={`rounded-lg px-2.5 py-1 text-xs font-semibold ${colors[color]}`}
+        >
+          {title === "Total Kategori"
+            ? "TOTAL"
+            : title.toUpperCase()}
+        </span>
+      </div>
+
+      <p className="mt-3 text-2xl font-bold text-gray-900">
         {value}
       </p>
 
-      <p className="mt-1 text-xs text-gray-400">
+      <p className="mt-1 text-xs text-gray-500">
         {description}
       </p>
     </div>
   );
 }
 
-// STATUS FILTER BUTTON
-function StatusButton({ active, onClick, children }) {
+function FormField({ label, required, children }) {
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={`rounded-lg px-3 py-2 text-sm font-medium transition ${
-        active
-          ? "bg-blue-600 text-white"
-          : "bg-gray-100 text-gray-600 hover:bg-gray-200"
-      }`}
-    >
+    <div>
+      <label className="mb-1.5 block text-sm font-medium text-gray-700">
+        {label}
+        {required && (
+          <span className="ml-1 text-red-500">*</span>
+        )}
+      </label>
+
       {children}
-    </button>
+    </div>
   );
 }

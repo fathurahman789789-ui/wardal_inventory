@@ -304,7 +304,7 @@ export default function AuditLogsPage() {
           {/* FILTERS */}
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <div>
-              <label className="mb-1.5 block text-sm font-medium text-gray-700">
+              <label className="mb-1.5 block text-sm font-medium text-gray-700 cursor-pointer">
                 Jenis aktivitas
               </label>
 
@@ -312,7 +312,7 @@ export default function AuditLogsPage() {
                 name="action"
                 value={filters.action}
                 onChange={handleFilterChange}
-                className="w-full rounded-xl border border-gray-300 bg-white px-3 py-2.5 text-sm outline-none focus:border-blue-500"
+                className="w-full rounded-xl border border-gray-300 bg-white px-3 py-2.5 text-sm outline-none focus:border-blue-500 cursor-pointer"
               >
                 <option value="">Semua aktivitas</option>
 
@@ -333,7 +333,7 @@ export default function AuditLogsPage() {
                 name="table_name"
                 value={filters.table_name}
                 onChange={handleFilterChange}
-                className="w-full rounded-xl border border-gray-300 bg-white px-3 py-2.5 text-sm outline-none focus:border-blue-500"
+                className="w-full rounded-xl border border-gray-300 bg-white px-3 py-2.5 text-sm outline-none focus:border-blue-500 cursor-pointer"
               >
                 <option value="">Semua tabel</option>
 
@@ -346,7 +346,7 @@ export default function AuditLogsPage() {
             </div>
 
             <div>
-              <label className="mb-1.5 block text-sm font-medium text-gray-700">
+              <label className="mb-1.5 block text-sm font-medium text-gray-700 ">
                 Dari tanggal
               </label>
 
@@ -356,7 +356,7 @@ export default function AuditLogsPage() {
                 value={filters.start_date}
                 max={filters.end_date || undefined}
                 onChange={handleFilterChange}
-                className="w-full rounded-xl border border-gray-300 px-3 py-2.5 text-sm outline-none focus:border-blue-500"
+                className="w-full rounded-xl border border-gray-300 px-3 py-2.5 text-sm outline-none focus:border-blue-500 cursor-pointer"
               />
             </div>
 
@@ -371,7 +371,7 @@ export default function AuditLogsPage() {
                 value={filters.end_date}
                 min={filters.start_date || undefined}
                 onChange={handleFilterChange}
-                className="w-full rounded-xl border border-gray-300 px-3 py-2.5 text-sm outline-none focus:border-blue-500"
+                className="w-full rounded-xl border border-gray-300 px-3 py-2.5 text-sm outline-none focus:border-blue-500 cursor-pointer"
               />
             </div>
           </div>
@@ -380,7 +380,7 @@ export default function AuditLogsPage() {
           <div className="flex flex-wrap gap-2">
             <button
               type="submit"
-              className="rounded-xl bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-blue-700"
+              className="rounded-xl bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-blue-700 cursor-pointer"
             >
               Cari aktivitas
             </button>
@@ -388,7 +388,7 @@ export default function AuditLogsPage() {
             <button
               type="button"
               onClick={resetFilters}
-              className="rounded-xl border border-gray-300 px-5 py-2.5 text-sm font-semibold text-gray-700 transition hover:bg-gray-50"
+              className="rounded-xl border border-gray-300 px-5 py-2.5 text-sm font-semibold text-gray-700 transition hover:bg-gray-50 cursor-pointer"
             >
               Reset filter
             </button>
@@ -413,7 +413,7 @@ export default function AuditLogsPage() {
             type="button"
             onClick={fetchLogs}
             disabled={loading}
-            className="rounded-lg border border-gray-300 px-3 py-2 text-sm font-medium text-gray-700 transition hover:bg-gray-50 disabled:opacity-50"
+            className="rounded-lg border border-gray-300 px-3 py-2 text-sm font-medium text-gray-700 transition hover:bg-gray-50 disabled:opacity-50 cursor-pointer"
           >
             {loading ? "Memuat..." : "Muat ulang"}
           </button>
@@ -497,7 +497,7 @@ export default function AuditLogsPage() {
                       <button
                         type="button"
                         onClick={() => setSelectedLog(log)}
-                        className="rounded-lg border border-blue-200 px-3 py-2 text-xs font-semibold text-blue-700 transition hover:bg-blue-50"
+                        className="rounded-lg border border-blue-200 px-3 py-2 text-xs font-semibold text-blue-700 transition hover:bg-blue-50 cursor-pointer"
                       >
                         Lihat detail
                       </button>
@@ -520,7 +520,7 @@ export default function AuditLogsPage() {
               type="button"
               disabled={page <= 1 || loading}
               onClick={() => setPage((current) => Math.max(1, current - 1))}
-              className="rounded-lg border border-gray-300 px-3 py-2 text-sm text-gray-700 transition hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-40"
+              className="rounded-lg border border-gray-300 px-3 py-2 text-sm text-gray-700 transition hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
             >
               Sebelumnya
             </button>
@@ -533,7 +533,7 @@ export default function AuditLogsPage() {
               type="button"
               disabled={page >= totalPages || loading || totalPages === 0}
               onClick={() => setPage((current) => current + 1)}
-              className="rounded-lg border border-gray-300 px-3 py-2 text-sm text-gray-700 transition hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-40"
+              className="rounded-lg border border-gray-300 px-3 py-2 text-sm text-gray-700 transition hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
             >
               Berikutnya
             </button>

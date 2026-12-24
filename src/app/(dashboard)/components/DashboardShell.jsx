@@ -353,7 +353,7 @@ export default function DashboardShell({ children, session }) {
           )}
 
           <div className="flex items-center gap-3 rounded-xl border border-slate-200/70 bg-slate-50/80 p-2.5">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-linear-to-br from-blue-100 to-indigo-100 text-sm font-bold text-blue-700 ring-1 ring-inset ring-blue-600/10">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-linear-to-br from-blue-100 to-indigo-100 text-base font-bold text-blue-700 ring-1 ring-inset ring-blue-600/10">
               {userInitial}
             </div>
             <div className="min-w-0 flex-1">
@@ -372,7 +372,7 @@ export default function DashboardShell({ children, session }) {
               disabled={loggingOut}
               title="Keluar dari akun"
               aria-label="Keluar dari akun"
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-400 transition hover:bg-red-50 hover:text-red-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500/40 disabled:cursor-not-allowed disabled:opacity-50"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-400 transition hover:bg-red-50 hover:text-red-600 hover: cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500/40 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {loggingOut ? (
                 <span className="h-4 w-4 animate-spin rounded-full border-2 border-slate-300 border-t-slate-600" />

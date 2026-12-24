@@ -48,8 +48,20 @@ function getInitialPeriod() {
 }
 
 function escapeCsv(value) {
-  const text = String(value ?? "");
-  return `"${text.replaceAll('"', '""')}"`;
+  let text = String(value ?? "");
+
+  // Mempertahankan angka agar tidak dianggap sebagai teks formula
+  const isNumber = typeof value === "number" ||
+    (typeof value === "string" &&
+      /^-?\d+(\.\d+)?$/.test(value.trim()));
+
+  // Mencegah CSV Formula Injection pada data teks
+  if (!isNumber && /^[\s]*[=+\-@]/.test(text)) {
+    text = `'${text}`;
+  }
+
+  // Mengamankan tanda kutip dan format CSV
+  return `"${text.replace(/"/g, '""')}"`;
 }
 
 
@@ -352,7 +364,7 @@ export default function ReportsPage() {
           type="button"
           onClick={exportCsv}
           disabled={!report || loading}
-          className="inline-flex items-center justify-center rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 shadow-sm transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+          className="inline-flex items-center justify-center rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 shadow-sm transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
         >
           <span className="mr-2">↓</span>
           Ekspor CSV
@@ -362,7 +374,7 @@ export default function ReportsPage() {
           type="button"
           onClick={printReport}
           disabled={!report || loading}
-          className="inline-flex items-center justify-center rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 shadow-sm transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+          className="inline-flex items-center justify-center rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 shadow-sm transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
         >
           <span className="mr-2">↓</span>
           Cetak / Simpan PDF
@@ -385,7 +397,7 @@ export default function ReportsPage() {
               key={preset.value}
               type="button"
               onClick={() => applyPreset(preset.value)}
-              className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600 transition hover:bg-slate-50"
+              className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600 transition hover:bg-slate-50 cursor-pointer"
             >
               {preset.label}
             </button>
@@ -405,7 +417,7 @@ export default function ReportsPage() {
               onChange={(event) =>
                 setStartDate(event.target.value)
               }
-              className="mt-1.5 w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+              className="mt-1.5 w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm outline-none cursor-pointer focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
               required
             />
           </label>
@@ -420,7 +432,7 @@ export default function ReportsPage() {
               onChange={(event) =>
                 setEndDate(event.target.value)
               }
-              className="mt-1.5 w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+              className="mt-1.5 w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm cursor-pointer outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
               required
             />
           </label>
@@ -428,7 +440,7 @@ export default function ReportsPage() {
           <button
             type="submit"
             disabled={loading}
-            className="rounded-xl bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-blue-700 disabled:opacity-60"
+            className="rounded-xl bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-blue-700 disabled:opacity-60 cursor-pointer"
           >
             Terapkan Filter
           </button>

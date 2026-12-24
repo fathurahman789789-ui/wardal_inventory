@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { apiFetch } from "@/lib/api-client";
 
 const initialForm = {
   name: "",
@@ -10,9 +11,30 @@ const initialForm = {
 };
 
 const LIMIT = 10;
+const SEARCH_DEBOUNCE_MS = 300;
+const NAME_MAX_LENGTH = 120;
+const EMAIL_MAX_LENGTH = 255;
+const PASSWORD_MIN_LENGTH = 12;
+// bcrypt hanya membaca 72 byte pertama, sisanya terpotong tanpa peringatan.
+const PASSWORD_MAX_BYTES = 72;
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function getPasswordError(password, label) {
+  if (password.length < PASSWORD_MIN_LENGTH) {
+    return `${label} minimal ${PASSWORD_MIN_LENGTH} karakter.`;
+  }
+
+  if (new TextEncoder().encode(password).length > PASSWORD_MAX_BYTES) {
+    return `${label} terlalu panjang (maksimal ${PASSWORD_MAX_BYTES} byte).`;
+  }
+
+  return "";
+}
 
 export default function UsersPage() {
   const [users, setUsers] = useState([]);
+  // searchInput = isi kolom pencarian, search = nilai yang sudah di-debounce untuk request.
+  const [searchInput, setSearchInput] = useState("");
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
 
@@ -28,6 +50,9 @@ export default function UsersPage() {
 
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
+  const [formError, setFormError] = useState("");
+  const [statusError, setStatusError] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editingUser, setEditingUser] = useState(null);
@@ -39,53 +64,106 @@ export default function UsersPage() {
     action: null,
   });
 
-  // Mengambil data pengguna
-  const fetchUsers = useCallback(async () => {
-    try {
-      setLoading(true);
-      setError("");
+  // Mengambil data pengguna. Request lama dibatalkan agar hasil lama
+  // tidak menimpa hasil yang lebih baru.
+  const fetchUsers = useCallback(
+    async (signal) => {
+      try {
+        setLoading(true);
+        setError("");
 
-      const params = new URLSearchParams({
-        page: String(page),
-        limit: String(LIMIT),
-      });
-
-      if (search.trim()) {
-        params.set("search", search.trim());
-      }
-
-      const response = await fetch(`/api/users?${params.toString()}`);
-      const result = await response.json();
-
-      if (!response.ok || result.success === false) {
-        throw new Error(
-          result.message || "Gagal mengambil data pengguna."
-        );
-      }
-
-      setUsers(Array.isArray(result.data) ? result.data : []);
-
-      if (result.pagination) {
-        setPagination(result.pagination);
-      } else {
-        // Fallback jika API masih mengembalikan total tanpa pagination.
-        setPagination({
-          page,
-          limit: LIMIT,
-          total: result.total ?? result.data?.length ?? 0,
-          total_pages: 1,
+        const params = new URLSearchParams({
+          page: String(page),
+          limit: String(LIMIT),
         });
+
+        if (search) {
+          params.set("search", search);
+        }
+
+        const result = await apiFetch(`/api/users?${params.toString()}`, {
+          signal,
+        });
+
+        const rows = Array.isArray(result.data) ? result.data : [];
+        const total = result.pagination?.total ?? result.total ?? rows.length;
+        const totalPages =
+          result.pagination?.total_pages ??
+          Math.max(Math.ceil(total / LIMIT), 1);
+
+        // Data berkurang sehingga halaman ini sudah tidak ada: pindah ke halaman terakhir.
+        if (page > totalPages) {
+          setPage(totalPages);
+          return;
+        }
+
+        setUsers(rows);
+        setPagination({ page, limit: LIMIT, total, total_pages: totalPages });
+      } catch (err) {
+        if (err.name === "AbortError") return;
+
+        setError(err.message || "Terjadi kesalahan saat mengambil pengguna.");
+      } finally {
+        if (!signal?.aborted) {
+          setLoading(false);
+        }
       }
-    } catch (err) {
-      setError(err.message || "Terjadi kesalahan saat mengambil pengguna.");
-    } finally {
-      setLoading(false);
-    }
-  }, [page, search]);
+    },
+    [page, search]
+  );
 
   useEffect(() => {
-    fetchUsers();
+    const controller = new AbortController();
+    fetchUsers(controller.signal);
+
+    return () => controller.abort();
   }, [fetchUsers]);
+
+  // Pencarian ditunda agar tidak mengirim request di setiap ketukan.
+  useEffect(() => {
+    const next = searchInput.trim();
+    if (next === search) return;
+
+    const timer = setTimeout(() => {
+      setSearch(next);
+      setPage(1);
+    }, SEARCH_DEBOUNCE_MS);
+
+    return () => clearTimeout(timer);
+  }, [searchInput, search]);
+
+  // Pesan sukses hilang otomatis.
+  useEffect(() => {
+    if (!success) return;
+
+    const timer = setTimeout(() => setSuccess(""), 5000);
+    return () => clearTimeout(timer);
+  }, [success]);
+
+  // Modal: tutup dengan Escape dan kunci scroll halaman di belakangnya.
+  useEffect(() => {
+    if (!modalOpen && !statusModal.open) return;
+
+    function handleKeyDown(event) {
+      if (event.key !== "Escape") return;
+
+      if (statusModal.open) {
+        closeStatusModal();
+      } else {
+        closeModal();
+      }
+    }
+
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    window.addEventListener("keydown", handleKeyDown);
+
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [modalOpen, statusModal.open, saving]);
 
   // Statistik berdasarkan data halaman yang sedang ditampilkan.
   const adminCount = useMemo(
@@ -112,7 +190,8 @@ export default function UsersPage() {
   function openCreateModal() {
     setEditingUser(null);
     setForm(initialForm);
-    setError("");
+    setFormError("");
+    setShowPassword(false);
     setSuccess("");
     setModalOpen(true);
   }
@@ -128,7 +207,8 @@ export default function UsersPage() {
       role: user.role || "STAFF",
     });
 
-    setError("");
+    setFormError("");
+    setShowPassword(false);
     setSuccess("");
     setModalOpen(true);
   }
@@ -140,7 +220,8 @@ export default function UsersPage() {
     setModalOpen(false);
     setEditingUser(null);
     setForm(initialForm);
-    setError("");
+    setFormError("");
+    setShowPassword(false);
   }
 
   // Mengubah input form
@@ -157,71 +238,61 @@ export default function UsersPage() {
   async function handleSubmit(event) {
     event.preventDefault();
 
+    if (saving) return;
+
     const name = form.name.trim();
     const email = form.email.trim().toLowerCase();
     const password = form.password;
     const role = form.role;
+    const isEditing = Boolean(editingUser);
 
     if (!name || !email) {
-      setError("Nama dan email wajib diisi.");
+      setFormError("Nama dan email wajib diisi.");
       return;
     }
 
-    if (!editingUser && password.length < 12) {
-      setError("Password minimal 12 karakter.");
+    if (!EMAIL_PATTERN.test(email)) {
+      setFormError("Format email tidak valid.");
       return;
     }
 
-    if (editingUser && password && password.length < 12) {
-      setError("Password baru minimal 12 karakter.");
-      return;
+    // Saat edit, password hanya diperiksa jika diisi.
+    if (!isEditing || password) {
+      const passwordError = getPasswordError(
+        password,
+        isEditing ? "Password baru" : "Password"
+      );
+
+      if (passwordError) {
+        setFormError(passwordError);
+        return;
+      }
     }
 
     try {
       setSaving(true);
-      setError("");
+      setFormError("");
       setSuccess("");
 
-      const isEditing = Boolean(editingUser);
-
-      const payload = {
-        name,
-        email,
-        role,
-      };
+      const payload = { name, email, role };
 
       // Password hanya dikirim jika diisi.
       if (password) {
         payload.password = password;
       }
 
-      const response = await fetch(
-        isEditing
-          ? `/api/users/${editingUser.id}`
-          : "/api/users",
+      const result = await apiFetch(
+        isEditing ? `/api/users/${editingUser.id}` : "/api/users",
         {
           method: isEditing ? "PATCH" : "POST",
-          headers: {
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify(payload),
+          json: payload,
         }
       );
-
-      const result = await response.json();
-
-      if (!response.ok || result.success === false) {
-        throw new Error(
-          result.message ||
-            (isEditing
-              ? "Gagal memperbarui pengguna."
-              : "Gagal menambahkan pengguna.")
-        );
-      }
 
       setModalOpen(false);
       setEditingUser(null);
       setForm(initialForm);
+      setShowPassword(false);
 
       setSuccess(
         result.message ||
@@ -237,7 +308,7 @@ export default function UsersPage() {
         await fetchUsers();
       }
     } catch (err) {
-      setError(err.message || "Terjadi kesalahan.");
+      setFormError(err.message || "Terjadi kesalahan.");
     } finally {
       setSaving(false);
     }
@@ -245,7 +316,7 @@ export default function UsersPage() {
 
   // Membuka modal konfirmasi status
   function openStatusModal(user, action) {
-    setError("");
+    setStatusError("");
 
     setStatusModal({
       open: true,
@@ -258,6 +329,7 @@ export default function UsersPage() {
   function closeStatusModal() {
     if (saving) return;
 
+    setStatusError("");
     setStatusModal({
       open: false,
       user: null,
@@ -273,31 +345,15 @@ export default function UsersPage() {
 
     try {
       setSaving(true);
-      setError("");
+      setStatusError("");
       setSuccess("");
 
       const isActivating = action === "activate";
 
-      const response = await fetch(
-        `/api/users/${user.id}`,
-        {
-          method: "PATCH",
-          headers: {
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            is_active: isActivating,
-          }),
-        }
-      );
-
-      const result = await response.json();
-
-      if (!response.ok || result.success === false) {
-        throw new Error(
-          result.message || "Gagal mengubah status pengguna."
-        );
-      }
+      const result = await apiFetch(`/api/users/${user.id}`, {
+        method: "PATCH",
+        json: { is_active: isActivating },
+      });
 
       setStatusModal({
         open: false,
@@ -306,14 +362,16 @@ export default function UsersPage() {
       });
 
       setSuccess(
-        isActivating
-          ? "Pengguna berhasil diaktifkan."
-          : "Pengguna berhasil dinonaktifkan."
+        result.message ||
+          (isActivating
+            ? "Pengguna berhasil diaktifkan."
+            : "Pengguna berhasil dinonaktifkan.")
       );
 
       await fetchUsers();
     } catch (err) {
-      setError(err.message || "Terjadi kesalahan.");
+      // Ditampilkan di dalam modal agar pengguna melihat alasannya.
+      setStatusError(err.message || "Terjadi kesalahan.");
     } finally {
       setSaving(false);
     }
@@ -330,12 +388,6 @@ export default function UsersPage() {
     }
 
     setPage(nextPage);
-  }
-
-  // Mengubah pencarian dan kembali ke halaman pertama
-  function handleSearchChange(event) {
-    setSearch(event.target.value);
-    setPage(1);
   }
 
   return (
@@ -355,7 +407,7 @@ export default function UsersPage() {
         <button
           type="button"
           onClick={openCreateModal}
-          className="inline-flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-blue-700"
+          className="inline-flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-blue-700 cursor-pointer"
         >
           <span className="text-lg leading-none">+</span>
           Tambah Pengguna
@@ -364,7 +416,10 @@ export default function UsersPage() {
 
       {/* NOTIFICATION */}
       {success && (
-        <div className="flex items-center justify-between rounded-lg border border-green-200 bg-green-50 px-4 py-3 text-sm text-green-700">
+        <div
+          role="status"
+          className="flex items-center justify-between rounded-lg border border-green-200 bg-green-50 px-4 py-3 text-sm text-green-700"
+        >
           <span>{success}</span>
 
           <button
@@ -378,8 +433,11 @@ export default function UsersPage() {
         </div>
       )}
 
-      {error && !modalOpen && !statusModal.open && (
-        <div className="flex items-center justify-between rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+      {error && (
+        <div
+          role="alert"
+          className="flex items-center justify-between rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700"
+        >
           <span>{error}</span>
 
           <button
@@ -437,8 +495,10 @@ export default function UsersPage() {
           <div className="w-full sm:max-w-xs">
             <input
               type="text"
-              value={search}
-              onChange={handleSearchChange}
+              value={searchInput}
+              onChange={(event) => setSearchInput(event.target.value)}
+              maxLength={100}
+              aria-label="Cari pengguna"
               placeholder="Cari nama atau email..."
               className="w-full rounded-lg border border-gray-300 px-4 py-2.5 text-sm text-gray-700 outline-none transition placeholder:text-gray-400 focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
             />
@@ -446,7 +506,12 @@ export default function UsersPage() {
         </div>
 
         {/* TABLE */}
-        <div className="overflow-x-auto">
+        <div
+          className={`overflow-x-auto transition-opacity ${
+            loading && users.length > 0 ? "opacity-60" : ""
+          }`}
+          aria-busy={loading}
+        >
           <table className="w-full min-w-[750px] text-left text-sm">
             <thead className="bg-gray-50 text-xs uppercase text-gray-500">
               <tr>
@@ -462,7 +527,7 @@ export default function UsersPage() {
             </thead>
 
             <tbody className="divide-y divide-gray-100">
-              {loading ? (
+              {loading && users.length === 0 ? (
                 <tr>
                   <td
                     colSpan="6"
@@ -536,7 +601,8 @@ export default function UsersPage() {
                         <button
                           type="button"
                           onClick={() => openEditModal(user)}
-                          className="rounded-md border border-gray-200 px-3 py-1.5 text-xs font-medium text-gray-700 transition hover:bg-gray-50"
+                          aria-label={`Edit ${user.name}`}
+                          className="rounded-md border border-gray-200 px-3 py-1.5 text-xs font-medium text-gray-700 transition hover:bg-gray-50 cursor-pointer"
                         >
                           Edit
                         </button>
@@ -547,7 +613,8 @@ export default function UsersPage() {
                             onClick={() =>
                               openStatusModal(user, "deactivate")
                             }
-                            className="rounded-md border border-red-200 px-3 py-1.5 text-xs font-medium text-red-600 transition hover:bg-red-50"
+                            aria-label={`Nonaktifkan ${user.name}`}
+                            className="rounded-md border border-red-200 px-3 py-1.5 text-xs font-medium text-red-600 transition hover:bg-red-50 cursor-pointer"
                           >
                             Nonaktifkan
                           </button>
@@ -557,7 +624,8 @@ export default function UsersPage() {
                             onClick={() =>
                               openStatusModal(user, "activate")
                             }
-                            className="rounded-md border border-green-200 px-3 py-1.5 text-xs font-medium text-green-600 transition hover:bg-green-50"
+                            aria-label={`Aktifkan ${user.name}`}
+                            className="rounded-md border border-green-200 px-3 py-1.5 text-xs font-medium text-green-600 transition hover:bg-green-50 cursor-pointer"
                           >
                             Aktifkan
                           </button>
@@ -589,7 +657,7 @@ export default function UsersPage() {
               type="button"
               onClick={() => goToPage(page - 1)}
               disabled={page <= 1 || loading}
-              className="rounded-md border border-gray-200 px-3 py-2 text-xs font-medium text-gray-700 transition hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-40"
+              className="rounded-md border border-gray-200 px-3 py-2 text-xs font-medium text-gray-700 transition hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
             >
               Sebelumnya
             </button>
@@ -604,7 +672,7 @@ export default function UsersPage() {
               disabled={
                 page >= (pagination.total_pages || 1) || loading
               }
-              className="rounded-md border border-gray-200 px-3 py-2 text-xs font-medium text-gray-700 transition hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-40"
+              className="rounded-md border border-gray-200 px-3 py-2 text-xs font-medium text-gray-700 transition hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
             >
               Berikutnya
             </button>
@@ -615,10 +683,18 @@ export default function UsersPage() {
       {/* CREATE / EDIT MODAL */}
       {modalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/40 p-4">
-          <div className="w-full max-w-md rounded-xl bg-white p-6 shadow-xl">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="user-modal-title"
+            className="w-full max-w-md rounded-xl bg-white p-6 shadow-xl"
+          >
             <div className="mb-5 flex items-start justify-between">
               <div>
-                <h2 className="text-lg font-bold text-gray-900">
+                <h2
+                  id="user-modal-title"
+                  className="text-lg font-bold text-gray-900"
+                >
                   {editingUser
                     ? "Edit Pengguna"
                     : "Tambah Pengguna"}
@@ -635,16 +711,19 @@ export default function UsersPage() {
                 type="button"
                 onClick={closeModal}
                 disabled={saving}
-                className="text-2xl leading-none text-gray-400 hover:text-gray-700 disabled:opacity-50"
+                className="text-3xl leading-none text-gray-400 hover:text-gray-700 disabled:opacity-50 cursor-pointer"
                 aria-label="Tutup modal"
               >
                 ×
               </button>
             </div>
 
-            {error && (
-              <div className="mb-4 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
-                {error}
+            {formError && (
+              <div
+                role="alert"
+                className="mb-4 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700"
+              >
+                {formError}
               </div>
             )}
 
@@ -662,9 +741,10 @@ export default function UsersPage() {
                   id="user-name"
                   type="text"
                   name="name"
+                  autoFocus
                   value={form.name}
                   onChange={handleFormChange}
-                  maxLength={120}
+                  maxLength={NAME_MAX_LENGTH}
                   placeholder="Masukkan nama lengkap"
                   required
                   className="w-full rounded-lg border border-gray-300 px-3 py-2.5 text-sm outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
@@ -686,7 +766,7 @@ export default function UsersPage() {
                   name="email"
                   value={form.email}
                   onChange={handleFormChange}
-                  maxLength={255}
+                  maxLength={EMAIL_MAX_LENGTH}
                   placeholder="nama@email.com"
                   required
                   className="w-full rounded-lg border border-gray-300 px-3 py-2.5 text-sm outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
@@ -707,11 +787,11 @@ export default function UsersPage() {
 
                 <input
                   id="user-password"
-                  type="password"
+                  type={showPassword ? "text" : "password"}
                   name="password"
                   value={form.password}
                   onChange={handleFormChange}
-                  minLength={12}
+                  minLength={PASSWORD_MIN_LENGTH}
                   autoComplete="new-password"
                   placeholder={
                     editingUser
@@ -721,6 +801,15 @@ export default function UsersPage() {
                   required={!editingUser}
                   className="w-full rounded-lg border border-gray-300 px-3 py-2.5 text-sm outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
                 />
+
+                <label className="mt-2 flex cursor-pointer items-center gap-2 text-xs text-gray-500">
+                  <input
+                    type="checkbox"
+                    checked={showPassword}
+                    onChange={(event) => setShowPassword(event.target.checked)}
+                  />
+                  Tampilkan password
+                </label>
 
                 <p className="mt-1 text-xs text-gray-400">
                   {editingUser
@@ -761,7 +850,7 @@ export default function UsersPage() {
                   type="button"
                   onClick={closeModal}
                   disabled={saving}
-                  className="rounded-md border border-gray-200 px-4 py-2 text-sm font-medium text-gray-700 transition hover:bg-gray-50 disabled:opacity-50"
+                  className="rounded-md border border-gray-200 px-4 py-2 text-sm font-medium text-gray-700 transition cursor-pointer hover:bg-gray-50 disabled:opacity-50"
                 >
                   Batal
                 </button>
@@ -769,7 +858,7 @@ export default function UsersPage() {
                 <button
                   type="submit"
                   disabled={saving}
-                  className="rounded-md bg-blue-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+                  className="rounded-md bg-blue-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
                 >
                   {saving
                     ? "Menyimpan..."
@@ -786,7 +875,12 @@ export default function UsersPage() {
       {/* STATUS CONFIRMATION MODAL */}
       {statusModal.open && (
         <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/40 p-4">
-          <div className="w-full max-w-md rounded-xl bg-white p-6 shadow-xl">
+          <div
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="status-modal-title"
+            className="w-full max-w-md rounded-xl bg-white p-6 shadow-xl"
+          >
             <div className="flex items-start gap-4">
               {/* ICON */}
               <div
@@ -829,7 +923,10 @@ export default function UsersPage() {
 
               {/* CONTENT */}
               <div className="flex-1">
-                <h2 className="text-lg font-bold text-gray-900">
+                <h2
+                  id="status-modal-title"
+                  className="text-lg font-bold text-gray-900"
+                >
                   {statusModal.action === "activate"
                     ? "Aktifkan Pengguna?"
                     : "Nonaktifkan Pengguna?"}
@@ -856,6 +953,15 @@ export default function UsersPage() {
                 </div>
               </div>
             </div>
+
+            {statusError && (
+              <div
+                role="alert"
+                className="mt-4 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700"
+              >
+                {statusError}
+              </div>
+            )}
 
             {/* MODAL BUTTONS */}
             <div className="mt-6 flex justify-end gap-3">

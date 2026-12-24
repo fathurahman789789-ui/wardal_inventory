@@ -13,7 +13,14 @@ const geistMono = Geist_Mono({
 
 export const metadata = {
   title: "Wardal Inventory",
-  description: "Sistem Manajemen Inventaris Wardal",
+  description: "Sistem Manajemen Inventaris Gudang",
+  icons: {
+    icon: [
+      { url: "/images/wardal-icon.svg", type: "image/svg+xml" },
+    ],
+    shortcut: "/images/wardal-icon.svg",
+    apple: "/images/wardal-icon.svg",
+  },
 };
 
 export default function RootLayout({ children }) {
